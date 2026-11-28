@@ -22,7 +22,19 @@ var (
 
 // This lock covers the evidence filesystem as well as its SQL references. All
 // processes sharing the database use it, including readers, exports and GC.
-const findingEvidenceLockKey int64 = 7337741004
+const (
+	findingEvidenceLockKey        int64 = 7337741004
+	findingEvidenceShardNamespace int32 = 733774105
+)
+
+// EvidenceShardKey maps a task or finding scope string to a deterministic 32-bit
+// PostgreSQL advisory lock shard key so unrelated tasks/findings never serialize
+// behind a single global lock while GC still takes an exclusive namespace lock.
+func EvidenceShardKey(scope string) int32 {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(scope)))
+	v := uint32(sum[0])<<24 | uint32(sum[1])<<16 | uint32(sum[2])<<8 | uint32(sum[3])
+	return int32(v & 0x7fffffff)
+}
 
 func (d *DB) WithEvidenceTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	tx, err := d.BeginTx(ctx, nil)
@@ -31,6 +43,30 @@ func (d *DB) WithEvidenceTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	}
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, findingEvidenceLockKey); err != nil {
+		return err
+	}
+	if err = fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// WithEvidenceShardTx acquires a shared lock on the global GC barrier plus an
+// exclusive lock on the specific finding/task shard, enabling concurrent
+// multi-task evidence binds and exports without losing GC safety.
+func (d *DB) WithEvidenceShardTx(ctx context.Context, shardScope string, fn func(*sql.Tx) error) error {
+	if strings.TrimSpace(shardScope) == "" {
+		return d.WithEvidenceTx(ctx, fn)
+	}
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared($1)`, findingEvidenceLockKey); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1, $2)`, findingEvidenceShardNamespace, EvidenceShardKey(shardScope)); err != nil {
 		return err
 	}
 	if err = fn(tx); err != nil {
@@ -269,7 +305,7 @@ FROM finding_traffic_bindings b JOIN traffic_evidence_snapshots s ON s.id=b.snap
 }
 
 func (d *DB) GetFindingTraffic(ctx context.Context, findingID int64) (out *FindingTraffic, err error) {
-	err = d.WithEvidenceTx(ctx, func(tx *sql.Tx) error { var e error; out, e = FindingTrafficTx(tx, findingID); return e })
+	err = d.WithEvidenceShardTx(ctx, fmt.Sprintf("finding:%d", findingID), func(tx *sql.Tx) error { var e error; out, e = FindingTrafficTx(tx, findingID); return e })
 	return
 }
 
@@ -277,7 +313,7 @@ func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, versi
 	if role != nil && !ValidTrafficRole(*role) {
 		return errors.New("无效的流量用途")
 	}
-	return d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+	return d.WithEvidenceShardTx(ctx, fmt.Sprintf("finding:%d", findingID), func(tx *sql.Tx) error {
 		if err := LockFindingEvidenceTx(tx, findingID, &version); err != nil {
 			return err
 		}

@@ -34,6 +34,7 @@ type Guard struct {
 	attrib      map[string]int // failure attribution counts (Observer / G5)
 	reg         *hook.Registry
 	interceptor *intercept.Interceptor // optional; nil disables user-configured rules
+	scope       *ScopePolicy           // optional hard RoE target fence
 }
 
 // New creates a Guard without user-configured intercept rules (used for pentest
@@ -73,6 +74,13 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 		}
 		_ = json.Unmarshal(ev.Input, &in)
 		cmd = in.Text
+	}
+	if policy := g.scopePolicy(); policy != nil {
+		for _, host := range extractTargetHosts(ev.ToolName, ev.Input) {
+			if ok, reason := policy.CheckTarget(host); !ok {
+				return g.block(ev.ToolName, systemBlockMessage(reason), cmd)
+			}
+		}
 	}
 	g.record(ev.ToolName, "allow", "", cmd)
 	return g.applyIntercept(ctx, ev)
