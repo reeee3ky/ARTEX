@@ -11,11 +11,13 @@ import (
 // ScopePolicy enforces an unbypassable Rules-of-Engagement (RoE) target fence
 // before user-editable intercept rules run. When nil, no RoE check is applied.
 type ScopePolicy struct {
-	AllowedDomains     []string
-	AllowedHosts       []string
-	AllowedCIDRs       []*net.IPNet
-	VerifiedPivotHosts map[string]bool
-	BlockedHosts       map[string]string // exact host/domain -> reason
+	AllowedDomains             []string
+	AllowedHosts               []string
+	AllowedCIDRs               []*net.IPNet
+	VerifiedPivotHosts         map[string]bool
+	BlockedHosts               map[string]string                // exact host/domain -> reason
+	AssetGateFn                func(host string) (bool, string) // optional task/global AssetInterceptRule evaluator
+	AllowUnscopedWhenNoCompany bool                             // true when only block/allow rules exist without company scope
 }
 
 var (
@@ -93,6 +95,11 @@ func (p *ScopePolicy) CheckTarget(host string) (bool, string) {
 	if h == "" || isLoopbackHost(h) {
 		return true, ""
 	}
+	if p.AssetGateFn != nil {
+		if ok, reason := p.AssetGateFn(h); !ok {
+			return false, reason
+		}
+	}
 	if p.BlockedHosts != nil {
 		if reason, blocked := p.BlockedHosts[h]; blocked {
 			if reason == "" {
@@ -102,6 +109,9 @@ func (p *ScopePolicy) CheckTarget(host string) (bool, string) {
 		}
 	}
 	if p.VerifiedPivotHosts != nil && p.VerifiedPivotHosts[h] {
+		return true, ""
+	}
+	if p.AllowUnscopedWhenNoCompany {
 		return true, ""
 	}
 	for _, exact := range p.AllowedHosts {
