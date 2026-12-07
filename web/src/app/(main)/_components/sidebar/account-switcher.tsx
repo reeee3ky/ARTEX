@@ -12,6 +12,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { appPath } from "@/lib/api";
 import { auth } from "@/lib/auth";
 import { cn, getInitials } from "@/lib/utils";
 
@@ -33,7 +34,7 @@ export function AccountSwitcher({
 
   function handleLogout() {
     auth.clearToken();
-    window.location.href = "/login";
+    window.location.href = appPath("/login/");
   }
 
   if (!activeUser) {

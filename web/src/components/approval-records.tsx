@@ -25,7 +25,7 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { api } from "@/lib/api";
+import { api, appPath } from "@/lib/api";
 import type {
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -66,10 +66,10 @@ function ApprovalOrigin({ row, detail = false }: { row: InterceptApprovalRow; de
   let href: string | undefined;
   if (row.conversation_id) {
     query.set("c", String(row.conversation_id));
-    href = `/chat?${query}`;
+    href = appPath(`/chat/?${query}`);
   } else if (row.task_id) {
     query.set("id", row.task_id);
-    href = `/function/tasks/detail?${query}`;
+    href = appPath(`/function/tasks/detail/?${query}`);
   }
   return href ? (
     <a

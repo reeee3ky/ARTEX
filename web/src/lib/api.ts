@@ -107,6 +107,11 @@ import type {
 } from "@/lib/types";
 
 export const API_PREFIX = process.env.NEXT_PUBLIC_API_PREFIX || "";
+export const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "";
+
+export function appPath(p: string): string {
+  return `${BASE_PATH}${p.startsWith("/") ? p : "/" + p}`;
+}
 
 function getToken(): string | null {
   if (typeof window === "undefined") return null;
@@ -128,7 +133,7 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     if (typeof window !== "undefined") {
       localStorage.removeItem("artex_token");
       document.cookie = "artex_token=; path=/; max-age=0";
-      window.location.href = "/login";
+      window.location.href = appPath("/login/");
     }
     throw new Error("未授权");
   }
