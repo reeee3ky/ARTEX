@@ -28,6 +28,11 @@ func (s *Server) webuiHandler() http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if p == "artex" {
+			p = ""
+		} else if strings.HasPrefix(p, "artex/") {
+			p = strings.TrimPrefix(p, "artex/")
+		}
 		if p == "" {
 			p = "index.html"
 		}
