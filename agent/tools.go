@@ -1253,6 +1253,14 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
+		effIntentID := pid(a.IntentID)
+		if effIntentID <= 0 {
+			effIntentID = t.ownerNode
+		}
+		if ok, reason := VerifyFindingGrounded(t.ts, effIntentID, a.Summary, a.Evidence, refs); !ok {
+			return actool.Errorf(reason), nil
+		}
+		claimHash := ComputeClaimHash(a.Name, a.VulnClass, a.Summary, a.Evidence)
 		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs)}
 		var recorded *db.RecordedFinding
 		if t.findingRecorder != nil {
@@ -1282,9 +1290,10 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		result := struct {
 			*db.RecordedFinding
+			ClaimHash      string `json:"claim_hash"`
 			EvidenceStatus string `json:"evidence_status"`
 			EvidenceNote   string `json:"evidence_note,omitempty"`
-		}{RecordedFinding: recorded, EvidenceStatus: "bound"}
+		}{RecordedFinding: recorded, ClaimHash: claimHash, EvidenceStatus: "bound"}
 		if len(recorded.Traffic.Bindings) == 0 {
 			result.EvidenceStatus = "not_bound"
 			result.EvidenceNote = "漏洞已保存，未绑定流量。TCP/无包情形可正常继续；若已有核实的 HTTP 流量，请用可用的 bind_finding_traffic 或漏洞页面补绑，再完成证据交接。不要重复创建漏洞。"

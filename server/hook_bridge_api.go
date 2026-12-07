@@ -1,7 +1,9 @@
 package server
 
 import (
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -13,6 +15,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"golang.org/x/crypto/bcrypt"
 )
 
 const hookTokenHeader = "X-Artex-Hook-Token"
@@ -86,15 +89,28 @@ func (e *Engine) syncTaskScopePolicy(t *Task, numericTaskID int64) {
 		dec := db.EvaluateAssetGate(blockRules, allowRules, ds, ips, []string{"http://" + host, "https://" + host})
 		return dec.Allowed, dec.Reason
 	}
+	pivots := map[string]bool{}
+	if numericTaskID > 0 && e.m.assets != nil {
+		if hosts, err := e.m.assets.HostsByTask(numericTaskID); err == nil {
+			for _, h := range hosts {
+				clean := strings.ToLower(strings.TrimSpace(h))
+				if ip := net.ParseIP(clean); ip != nil && ip.IsPrivate() {
+					pivots[clean] = true
+				}
+			}
+		}
+	}
 	if hasCompanyScope {
 		t.Guard.SetScopePolicy(&guard.ScopePolicy{
-			AllowedDomains: domains,
-			AllowedHosts:   hosts,
-			AllowedCIDRs:   cidrs,
-			AssetGateFn:    gateFn,
+			AllowedDomains:     domains,
+			AllowedHosts:       hosts,
+			AllowedCIDRs:       cidrs,
+			VerifiedPivotHosts: pivots,
+			AssetGateFn:        gateFn,
 		})
 	} else {
 		t.Guard.SetScopePolicy(&guard.ScopePolicy{
+			VerifiedPivotHosts:         pivots,
 			AssetGateFn:                gateFn,
 			AllowUnscopedWhenNoCompany: true,
 		})
@@ -105,6 +121,30 @@ func (s *Server) registerInternalHookRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/internal/hook/pre-tool-use", s.internalHookPreToolUse)
 	mux.HandleFunc("POST /api/internal/hook/activity", s.internalHookActivity)
 	mux.HandleFunc("POST /api/internal/hook/coord", s.internalHookCoord)
+	mux.HandleFunc("POST /api/internal/hook/sso-session", s.internalHookSSOSession)
+}
+
+func (s *Server) internalHookSSOSession(w http.ResponseWriter, _ *http.Request) {
+	if s.m != nil && s.m.pg != nil {
+		if existing, _, err := s.m.pg.GetSetting(authPassKey); err == nil && existing == "" {
+			raw := make([]byte, 16)
+			_, _ = rand.Read(raw)
+			if hash, herr := bcrypt.GenerateFromPassword([]byte(hex.EncodeToString(raw)), bcrypt.DefaultCost); herr == nil {
+				_, _ = s.m.pg.InsertSettingIfAbsent(authPassKey, string(hash))
+			}
+		}
+	}
+	key := s.jwtKey
+	if len(key) == 0 {
+		writeErr(w, 503, "jwt key not ready")
+		return
+	}
+	tok, err := signJWT(key)
+	if err != nil {
+		writeErr(w, 500, "mint sso token failed")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "token": tok})
 }
 
 func (s *Server) drainAllSteers(intentID int64) []string {

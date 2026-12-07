@@ -84,4 +84,29 @@ func TestAttributionHeadersStrippedBeforeTargetAndIndexedByIntent(t *testing.T) 
 	if len(other) != 0 {
 		t.Fatalf("expected 0 exchanges for intent-other, got %d", len(other))
 	}
+
+	// Zero-touch Proxy-Authorization attribution (curl/python/node native env):
+	authProxyURL, err := url.Parse(strings.Replace(rawProxy, "://", "://t42-i777:artex@", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	authClient := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(authProxyURL)}}
+	req2, _ := http.NewRequest("GET", target.URL+"/api/zero-touch", nil)
+	resp2, err := authClient.Do(req2)
+	if err != nil {
+		t.Fatalf("proxy-auth request failed: %v", err)
+	}
+	_, _ = io.ReadAll(resp2.Body)
+	resp2.Body.Close()
+
+	if seenHeaders.Get("Proxy-Authorization") != "" {
+		t.Fatalf("Proxy-Authorization header leaked to target: %v", seenHeaders)
+	}
+	matchedProxyAuth, err := tr.QueryAttributed(targetURL.Host, "777", "", "", 0, 5)
+	if err != nil {
+		t.Fatalf("QueryAttributed 777: %v", err)
+	}
+	if len(matchedProxyAuth) != 1 {
+		t.Fatalf("expected 1 exchange attributed via Proxy-Authorization to intent 777, got %d", len(matchedProxyAuth))
+	}
 }

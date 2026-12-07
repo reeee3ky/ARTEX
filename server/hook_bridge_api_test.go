@@ -12,6 +12,7 @@ func TestInternalHookEndpointsAuthSteerAndCoord(t *testing.T) {
 	t.Setenv("ARTEX_HOOK_TOKEN", "secret-bridge-token-123")
 	srv := &Server{
 		engine: NewEngine(nil),
+		jwtKey: []byte("0123456789abcdef0123456789abcdef"),
 	}
 	srv.engine.steerMu.Lock()
 	srv.engine.steerBox[77] = []string{"Pivot to /api/v2/export"}
@@ -86,5 +87,22 @@ func TestInternalHookEndpointsAuthSteerAndCoord(t *testing.T) {
 	_ = json.Unmarshal(crec2.Body.Bytes(), &dec2)
 	if dec2.Allowed || dec2.Reason != "spray_lock_held" {
 		t.Fatalf("expected rival spray claim blocked with spray_lock_held, got %+v", dec2)
+	}
+
+	// 4. SSO session mints a valid ARTEX JWT that passes verifyJWT
+	ssoReq := httptest.NewRequest("POST", "/api/internal/hook/sso-session", bytes.NewReader([]byte(`{}`)))
+	ssoReq.Header.Set(hookTokenHeader, "secret-bridge-token-123")
+	ssoRec := httptest.NewRecorder()
+	h.ServeHTTP(ssoRec, ssoReq)
+	if ssoRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on sso-session, got %d: %s", ssoRec.Code, ssoRec.Body.String())
+	}
+	var ssoOut struct {
+		OK    bool   `json:"ok"`
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(ssoRec.Body.Bytes(), &ssoOut)
+	if !ssoOut.OK || !verifyJWT(ssoOut.Token, srv.jwtKey) {
+		t.Fatalf("minted SSO token failed verifyJWT: %+v", ssoOut)
 	}
 }
