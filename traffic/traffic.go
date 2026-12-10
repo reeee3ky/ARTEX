@@ -451,6 +451,9 @@ func (t *Traffic) initIndex() error {
 	if err := ensureExchangeRewritesHookColumns(ctx, conn); err != nil {
 		return err
 	}
+	if err := migrateAttributionColumns(ctx, conn); err != nil {
+		return err
+	}
 	if _, err := conn.ExecContext(ctx, ftsSchema); err != nil {
 		slog.Warn("[traffic] full-text index unavailable; body search will be disabled", "err", err)
 		return nil
@@ -703,7 +706,9 @@ func proxyCausedErr(err error) bool {
 // full-text index. Nothing is written to a per-request directory — only bodies
 // above maxInlineBody spill to the content-addressed blob store.
 func (t *Traffic) record(f *mproxy.Flow) {
-	t.recordViews(flowRequestView(f.Request), flowResponseView(f.Response), nil)
+	rq := flowRequestView(f.Request)
+	rq.attr = takeFlowAttribution(f)
+	t.recordViews(rq, flowResponseView(f.Response), nil)
 }
 
 // requestView is the request an exchange records: what the client sent, which
@@ -719,6 +724,7 @@ type requestView struct {
 	// unavailable marks a request rewritten by a rule whose original was not
 	// kept: only its method, URL and Host are known.
 	unavailable bool
+	attr        flowAttribution
 }
 
 // responseView is the response an exchange records: what the target answered.
@@ -816,10 +822,10 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	}
 	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
 	// row whose bodies still live in the old on-disk tree (see Get).
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
+	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id,intent_id)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?)`,
 		id, now.Unix(), host, method, tmpl, url, rs.status, ct,
-		len(rq.body), len(rs.body))
+		len(rq.body), len(rs.body), rq.attr.TaskID, rq.attr.IntentID)
 	if err != nil {
 		fail("writing index", err)
 		return nil
@@ -2554,6 +2560,10 @@ func (t *Traffic) legacyBlobRefs(refs map[string]struct{}) error {
 // substring. Default page size is intentionally small (3) to keep tool results
 // lightweight and capped at 10; page is 0-based (page*limit offset).
 func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([]ExchangeMeta, error) {
+	return t.QueryAttributed(host, "", contains, bodyContains, page, limit)
+}
+
+func (t *Traffic) QueryAttributed(host, intentID, contains, bodyContains string, page, limit int) ([]ExchangeMeta, error) {
 	if limit <= 0 {
 		limit = 3
 	}
@@ -2565,6 +2575,10 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 	}
 	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path FROM exchanges WHERE 1=1`
 	args := []any{}
+	if intent := strings.TrimSpace(intentID); intent != "" {
+		q += ` AND intent_id=?`
+		args = append(args, intent)
+	}
 	if host != "" {
 		hostName, port, err := normalizeSearchHost(host)
 		if err != nil {
@@ -2686,6 +2700,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			"type": "object",
 			"properties": map[string]any{
 				"host":          map[string]any{"type": "string", "description": "Filter by host (required; e.g. '192.0.2.10', '192.0.2.10:8082', or 'http://192.0.2.10:8082/path')"},
+				"intent_id":     map[string]any{"type": "string", "description": "Optional exact intent_id filter matching attributed flows"},
 				"contains":      map[string]any{"type": "string", "description": "URL substring filter (optional, e.g. 'api' / 'login')"},
 				"body_contains": map[string]any{"type": "string", "description": "Full-text body search (optional, at least 3 characters); matches request/response headers and bodies, e.g. 'password' / 'root:x:0' / 'internal test'"},
 				"limit":         map[string]any{"type": "integer", "description": "Page size, default 3, max 10"},
@@ -2698,6 +2713,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var a struct {
 				Host, Contains string
+				IntentID       string `json:"intent_id"`
 				BodyContains   string `json:"body_contains"`
 				Limit          int
 				Page           int
@@ -2706,7 +2722,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			if strings.TrimSpace(a.Host) == "" {
 				return actool.Errorf("host is a required parameter: specify a bare host, host:port, or full URL to avoid a full-database scan."), nil
 			}
-			rows, err := t.query(a.Host, a.Contains, a.BodyContains, a.Page, a.Limit)
+			rows, err := t.QueryAttributed(a.Host, a.IntentID, a.Contains, a.BodyContains, a.Page, a.Limit)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}

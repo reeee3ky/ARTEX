@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/sidebar";
 import { APP_CONFIG } from "@/config/app-config";
 import { useCurrentUser } from "@/hooks/use-current-user";
+import { appPath } from "@/lib/auth";
 import { sidebarItems } from "@/navigation/sidebar/sidebar-items";
 import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
 
@@ -44,8 +45,8 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
               <Link prefetch={false} href="/function/tasks">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <picture className="contents">
-                  <source srcSet="/logo.webp" type="image/webp" />
-                  <img src="/logo.png" alt="ARTEX" width={40} height={40} className="shrink-0" />
+                  <source srcSet={appPath("/logo.webp")} type="image/webp" />
+                  <img src={appPath("/logo.png")} alt="ARTEX" width={40} height={40} className="shrink-0" />
                 </picture>
                 <span className="font-semibold text-base">{APP_CONFIG.name}</span>
               </Link>

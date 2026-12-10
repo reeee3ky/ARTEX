@@ -6,8 +6,11 @@ const isExport = process.env.NEXT_EXPORT === "1";
 // Vercel demo: the whole site runs on mock, no backend, no /api reverse proxy needed.
 const isMock = process.env.NEXT_PUBLIC_MOCK === "1";
 
+const basePath = process.env.NEXT_PUBLIC_BASE_PATH || "";
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  ...(basePath ? { basePath } : {}),
   // Prevent a parent directory's lockfile from affecting root inference and asset path generation.
   turbopack: { root: fileURLToPath(new URL(".", import.meta.url)) },
   reactCompiler: true,

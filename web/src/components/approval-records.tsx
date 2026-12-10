@@ -38,6 +38,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { appPath } from "@/lib/auth";
 import { formatShortDateTime } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import type {
@@ -71,10 +72,10 @@ function ApprovalOrigin({ row, detail = false }: { row: InterceptApprovalRow; de
   let href: string | undefined;
   if (row.conversation_id) {
     query.set("c", String(row.conversation_id));
-    href = `/chat?${query}`;
+    href = appPath(`/chat/?${query}`);
   } else if (row.task_id) {
     query.set("id", row.task_id);
-    href = `/function/tasks/detail?${query}`;
+    href = appPath(`/function/tasks/detail/?${query}`);
   }
   return href ? (
     <a

@@ -726,6 +726,10 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// add_company_scope is not given to workers: defining a company's asset scope is
 		// the duty of planning/main-control/Auto; a worker only executes exploration.
 		t.insertAssets(), t.listAssets(),
+		// Native KeySt0ne fusion tools: channel reachability (hop_auth), multi-worker coordination lock, and identity/cursor synthesis.
+		t.checkChannelReachabilityTool(),
+		t.coordTargetLockTool(),
+		t.synthesizeIdentityCursorTool(),
 		// bbot output by path: in-scope assets via insert_assets, the rest as
 		// third_party_intel facts (never auto-scoped).
 		t.ingestBbot(),

@@ -628,7 +628,10 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// risk). situational is spliced into input below.
 	// One envelope (one fresh nonce) per user message (#124, F3).
 	env := newDataEnvelope()
-	situational := plannerSituational(triggers, storeTriggerLookup(ts), tsx.graphOverviewDataFor(ctx, true), env)
+	ovData := tsx.graphOverviewDataFor(ctx, true)
+	situational := plannerSituational(triggers, storeTriggerLookup(ts), ovData, env) +
+		renderDeadlockPivotFromOverview(ovData) +
+		renderAuditHypothesesFromOverview(ovData)
 	// Task-level deadline / endgame mode (injected via ctx, see taskclock.go). On the
 	// endgame round, the task-timeout planner wrap-up prompt is spliced into this
 	// round's user input (along with situational) as [this round's operating

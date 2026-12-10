@@ -1,5 +1,8 @@
 import { t } from "@/i18n";
-import { clearSession } from "@/lib/auth";
+import { appPath, clearSession } from "@/lib/auth";
+
+export { appPath };
+export const API_PREFIX = process.env.NEXT_PUBLIC_API_PREFIX || "";
 
 export function getToken(): string | null {
   if (typeof window === "undefined") return null;
@@ -49,7 +52,7 @@ export async function errorMessage(r: Response, fallback: string): Promise<strin
 // Any other response is returned for the caller to read.
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   const token = getToken();
-  const r = await fetch(`/api${path}`, {
+  const r = await fetch(`${API_PREFIX}/api${path}`, {
     ...init,
     credentials: "same-origin",
     redirect: "error",

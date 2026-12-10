@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { auth } from "@/lib/auth";
+import { appPath, auth } from "@/lib/auth";
 
 import { initialLoginPageState, loginPageReducer } from "./_state/login-page.reducer";
 
@@ -48,7 +48,7 @@ export default function LoginPage() {
       // localStorage may still hold credentials while the cookie is gone. Sync first, then start a fresh request,
       // so a server-side guard or route cache cannot bounce the redirect back to the login page still in its checking state.
       auth.setToken(token);
-      window.location.replace("/function/tasks");
+      window.location.replace(appPath("/function/tasks/"));
       return;
     }
     api
@@ -70,7 +70,7 @@ export default function LoginPage() {
     try {
       const { token } = await api.login("ARTEX", password);
       auth.setToken(token);
-      window.location.replace("/function/tasks");
+      window.location.replace(appPath("/function/tasks/"));
     } catch {
       dispatch({ type: "submitFailed", error: t("Incorrect username or password") });
     } finally {
@@ -104,8 +104,8 @@ export default function LoginPage() {
           <div className="absolute size-40 rounded-full border border-primary-foreground/20" />
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <picture className="contents">
-            <source srcSet="/logo.webp" type="image/webp" />
-            <img src="/logo.png" alt="ARTEX" width={160} height={160} className="relative brightness-0 invert" />
+            <source srcSet={appPath("/logo.webp")} type="image/webp" />
+            <img src={appPath("/logo.png")} alt="ARTEX" width={160} height={160} className="relative brightness-0 invert" />
           </picture>
         </div>
       </div>

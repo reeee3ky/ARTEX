@@ -1879,6 +1879,13 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
+		effIntentID := pid(a.IntentID)
+		if effIntentID <= 0 {
+			effIntentID = t.ownerNode
+		}
+		if ok, reason := VerifyFindingGrounded(t.ts, effIntentID, a.Summary, a.Evidence, refs); !ok {
+			return actool.Errorf(reason), nil
+		}
 		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a

@@ -32,6 +32,7 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		return
 	}
 	id := f.ConnContext.ClientConn.Id
+	captureFlowAttribution(f)
 	if egress.IsPaceMarker(f.Request.Header.Get("Proxy-Authorization")) {
 		s.paced.Store(id, struct{}{})
 	}
@@ -74,6 +75,7 @@ func otherUpstream(f *mproxy.Flow) bool {
 func (s *sink) ClientDisconnected(c *mproxy.ClientConn) {
 	if c != nil {
 		s.paced.Delete(c.Id)
+		connAttributions.Delete(c.Id.String())
 	}
 	if s.t != nil {
 		s.t.snaps.requestSweep()

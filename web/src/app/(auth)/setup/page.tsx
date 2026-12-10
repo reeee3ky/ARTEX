@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { auth } from "@/lib/auth";
+import { appPath, auth } from "@/lib/auth";
 
 import { initialSetupPageState, setupPageReducer } from "./_state/setup-page.reducer";
 
@@ -70,8 +70,8 @@ export default function SetupPage() {
           <div className="absolute size-40 rounded-full border border-primary-foreground/20" />
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <picture className="contents">
-            <source srcSet="/logo.webp" type="image/webp" />
-            <img src="/logo.png" alt="ARTEX" width={160} height={160} className="relative brightness-0 invert" />
+            <source srcSet={appPath("/logo.webp")} type="image/webp" />
+            <img src={appPath("/logo.png")} alt="ARTEX" width={160} height={160} className="relative brightness-0 invert" />
           </picture>
         </div>
       </div>

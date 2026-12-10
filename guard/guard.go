@@ -41,6 +41,7 @@ type Guard struct {
 	interceptor *intercept.Interceptor // optional; nil disables user-configured rules
 	targetOnly  bool                   // planner / main agent: built-in deny rules and target gate only, no user rules, no judge, no audit ring
 	gate        targetGate             // the target gate; nil without an interceptor
+	scope       *ScopePolicy           // optional hard RoE target fence
 }
 
 // New creates a Guard without user-configured intercept rules (used for pentest
@@ -85,6 +86,13 @@ func (g *Guard) Hooks() *hook.Registry { return g.reg }
 func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	intercept.TouchStatefulHeartbeat(ctx)
 	cmd := toolAuditCommand(ev)
+	if policy := g.scopePolicy(); policy != nil {
+		for _, host := range extractTargetHosts(ev.ToolName, ev.Input) {
+			if ok, reason := policy.CheckTarget(host); !ok {
+				return g.block(ev.ToolName, systemBlockMessage(reason), cmd)
+			}
+		}
+	}
 	res := g.applyIntercept(ctx, ev, cmd)
 	if g.targetOnly {
 		// Not recorded on a pass: the audit ring is for the gated worker and chat

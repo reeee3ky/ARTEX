@@ -1,6 +1,12 @@
 const TOKEN_KEY = "artex_token";
 const COOKIE_MAX_AGE = 7 * 24 * 60 * 60; // 7 days (seconds)
 
+export const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "";
+
+export function appPath(p: string): string {
+  return `${BASE_PATH}${p.startsWith("/") ? p : "/" + p}`;
+}
+
 export interface CurrentUser {
   id: string;
   name: string;
@@ -23,7 +29,7 @@ export function clearSession(): void {
   if (typeof window === "undefined") return;
   localStorage.removeItem(TOKEN_KEY);
   clearTokenCookie();
-  window.location.href = "/login";
+  window.location.href = appPath("/login/");
 }
 
 export const auth = {

@@ -25,7 +25,16 @@ var (
 
 // This lock covers the evidence filesystem as well as its SQL references. All
 // processes sharing the database use it, including readers, exports and GC.
-const findingEvidenceLockKey int64 = 7337741004
+const (
+	findingEvidenceLockKey        int64 = 7337741004
+	findingEvidenceShardNamespace int32 = 733774105
+)
+
+func EvidenceShardKey(scope string) int32 {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(scope)))
+	v := uint32(sum[0])<<24 | uint32(sum[1])<<16 | uint32(sum[2])<<8 | uint32(sum[3])
+	return int32(v & 0x7fffffff)
+}
 
 func (d *DB) WithEvidenceTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	tx, err := d.BeginTx(ctx, nil)
@@ -34,6 +43,27 @@ func (d *DB) WithEvidenceTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	}
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, findingEvidenceLockKey); err != nil {
+		return err
+	}
+	if err = fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (d *DB) WithEvidenceShardTx(ctx context.Context, shardScope string, fn func(*sql.Tx) error) error {
+	if strings.TrimSpace(shardScope) == "" {
+		return d.WithEvidenceTx(ctx, fn)
+	}
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared($1)`, findingEvidenceLockKey); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1, $2)`, findingEvidenceShardNamespace, EvidenceShardKey(shardScope)); err != nil {
 		return err
 	}
 	if err = fn(tx); err != nil {

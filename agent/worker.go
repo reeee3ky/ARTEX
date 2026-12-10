@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -243,6 +244,62 @@ func (w *Worker) SetWebSearch(o WebSearchOpts) { w.webSearch = o }
 // requests by the noise profile. Only Bash gets the marker; WebFetch, the http
 // custom tools and enrich keep the plain URL, since egress paces them already.
 // The global proxy (capture off) is left as configured.
+// proxyAddrWithAttribution embeds per-intent Basic credentials into the recording
+// proxy URL (`artex-pace:t<task>-i<intent>@...` when already marked by egress.PaceUser,
+// or `t<task>-i<intent>:artex@...` otherwise) so every captured HTTP/HTTPS exchange
+// is automatically attributed to (task_id, intent_id) while preserving pace markers.
+func proxyAddrWithAttribution(proxyAddr string, taskID, intentID int64) string {
+	raw := strings.TrimSpace(proxyAddr)
+	if raw == "" || (taskID <= 0 && intentID <= 0) {
+		return raw
+	}
+	withScheme := raw
+	if !strings.Contains(withScheme, "://") {
+		withScheme = "http://" + withScheme
+	}
+	u, err := url.Parse(withScheme)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return raw
+	}
+	tag := fmt.Sprintf("t%d-i%d", taskID, intentID)
+	if u.User != nil {
+		if u.User.Username() == "artex-pace" {
+			u.User = url.UserPassword("artex-pace", tag)
+			return u.String()
+		}
+		return raw
+	}
+	u.User = url.UserPassword(tag, "artex")
+	return u.String()
+}
+
+func proxyEnvWithAttribution(proxyAddr, caCert string, taskID, intentID int64) []string {
+	if proxyAddr == "" {
+		return nil
+	}
+	eff := proxyAddr
+	if caCert != "" {
+		eff = egress.MarkProxyURL(eff)
+	}
+	eff = proxyAddrWithAttribution(eff, taskID, intentID)
+	env := []string{
+		"HTTP_PROXY=" + eff, "HTTPS_PROXY=" + eff,
+		"http_proxy=" + eff, "https_proxy=" + eff,
+		"ALL_PROXY=" + eff, "all_proxy=" + eff,
+		"NODE_USE_ENV_PROXY=1",
+	}
+	if caCert != "" {
+		env = append(env,
+			"SSL_CERT_FILE="+caCert,
+			"CURL_CA_BUNDLE="+caCert,
+			"REQUESTS_CA_BUNDLE="+caCert,
+			"GIT_SSL_CAINFO="+caCert,
+			"NODE_EXTRA_CA_CERTS="+caCert,
+		)
+	}
+	return env
+}
+
 func proxyEnv(proxyAddr, caCert string) []string {
 	if proxyAddr == "" {
 		return nil
@@ -690,6 +747,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		overview = renderWorkerIntentProjection(tsx.buildWorkerIntentProjection(ctx, intent), workerEnv)
 	}
 	overview += workerEnv.wrap("intent_references", tsx.renderIntentReferences(ctx, intent.ID))
+	overview += renderColdRecallForIntent(ts, intent)
 	if brief := renderWorkerTaskBrief(tsx.taskBriefData(ctx), workerEnv); brief != "" {
 		if strings.TrimSpace(overview) == "" {
 			overview = workerEnv.intro() + brief
@@ -744,11 +802,12 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if tc.DeadlineUnix > 0 {
 		settle = wrapupSettlementForTask("worker", []string{"Bash", "shell_open", "shell_send"}, clamped)
 	}
+	attributedProxy := proxyAddrWithAttribution(w.proxyAddr, taskID, intent.ID)
 	opts := agentcore.Options{
 		Provider:        w.prov,
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
-		Tools:           withWebFetch(ctx, tools, w.proxyAddr, w.proxyCACert),
+		Tools:           withWebFetch(ctx, tools, attributedProxy, w.proxyCACert),
 		DeferredTools:   def.Deferred,
 		UnlockSet:       def.Unlock,
 		PermissionMode:  permission.ModeBypass,
@@ -770,7 +829,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		WebSearchProxy:        w.webSearch.Proxy,
 		// Bash subcommands' HTTP goes through the recording proxy + trusts its CA by
 		// default (tools need no -x/-k).
-		BashEnv:    append(proxyEnv(w.proxyAddr, w.proxyCACert), taskEnv(taskID)),
+		BashEnv:    append(proxyEnvWithAttribution(w.proxyAddr, w.proxyCACert, taskID, intent.ID), taskEnv(taskID)),
 		WorkingDir: runDir,
 		MaxTurns:   w.turnCap(ctx), // 0 = unlimited (configurable in agent management); clamped by the intent budget
 		// Wall-clock budget, judged at turn boundaries without interrupting mid-flight;
