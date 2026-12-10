@@ -33,6 +33,10 @@ export function appendUploads(desc: string, lines: string[]): string {
 }
 
 export type CreateTaskForm = {
+  batchMode: boolean;
+  batchTargets: string;
+  batchConcurrencyLimit: string;
+  batchAutoScope: boolean;
   name: string;
   categoryID: number | undefined;
   description: string;
@@ -101,6 +105,10 @@ export type CreateTaskSheetAction =
   | { type: "taskCreated" };
 
 export const initialCreateTaskForm: CreateTaskForm = {
+  batchMode: false,
+  batchTargets: "",
+  batchConcurrencyLimit: "1",
+  batchAutoScope: true,
   name: "",
   categoryID: undefined,
   description: "",

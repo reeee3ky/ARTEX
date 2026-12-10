@@ -3183,6 +3183,10 @@ function CreateTaskSheet({
   const [state, dispatch] = React.useReducer(createTaskSheetReducer, initialCreateTaskSheetState);
   const { open, form } = state;
   const {
+    batchMode,
+    batchTargets,
+    batchConcurrencyLimit,
+    batchAutoScope,
     name,
     categoryID,
     description,
@@ -3248,8 +3252,30 @@ function CreateTaskSheet({
     }
   }
 
+  const parsedBatchTargets = React.useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const rawLine of batchTargets.split("\n")) {
+      let s = rawLine.trim();
+      if (!s || s.startsWith("#")) continue;
+      const commentIdx = s.indexOf(" #");
+      if (commentIdx > 0) s = s.slice(0, commentIdx).trim();
+      const key = s.toLowerCase();
+      if (s && !seen.has(key)) {
+        seen.add(key);
+        out.push(s);
+      }
+    }
+    return out;
+  }, [batchTargets]);
+
   async function createTask() {
-    if (!description.trim() || !goal.trim()) {
+    if (batchMode) {
+      if (parsedBatchTargets.length === 0) {
+        toast.error("请至少填写一个目标站点（每行一个 URL / 域名 / IP）");
+        return;
+      }
+    } else if (!description.trim() || !goal.trim()) {
       toast.error(t("Please fill in the description and goal"));
       return;
     }
@@ -3259,13 +3285,13 @@ function CreateTaskSheet({
     }
     dispatch({ type: "request/started", key: "create" });
     try {
-      const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
+      const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || (batchMode ? 45 : 0))) * 60;
       const heartbeatSec = Math.max(10, Math.floor(Number(heartbeatMin) || 10)) * 60; // minimum 10min, matching the backend's normalization
-      await api.createTask({
+      const basePayload = {
         name: name.trim(),
         categoryId: categoryID,
         description: description.trim(),
-        goal: goal.trim(),
+        goal: goal.trim() || "全面探测并验证目标站点授权范围内的中高危安全漏洞，所有发现须附可复现证据。",
         llmProfileIds: llmProfileIDs.map(Number),
         llmRotate,
         sourceTaskIds: sourceTaskIDs,
@@ -3274,7 +3300,7 @@ function CreateTaskSheet({
         seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
-        taskMode: taskMode === "coverage" ? "coverage" : undefined,
+        taskMode: taskMode === "coverage" ? ("coverage" as const) : undefined,
         coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
         targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
         interceptRules: interceptRules
@@ -3288,8 +3314,22 @@ function CreateTaskSheet({
             note: c.note?.trim() ?? "",
           }))
           .filter((c) => c.domain !== "" && c.username !== ""),
-      });
-      toast.success(t("Task created"));
+      };
+      if (batchMode) {
+        const conc = Math.max(1, Math.floor(Number(batchConcurrencyLimit) || 1));
+        const res = await api.createTasksBatch({
+          ...basePayload,
+          targets: parsedBatchTargets,
+          concurrencyLimit: conc,
+          autoScope: batchAutoScope,
+        });
+        toast.success(
+          `已批量创建 ${res.total} 个任务（运行中 ${res.running_count} · 排队等待 ${res.queued_count}）`,
+        );
+      } else {
+        await api.createTask(basePayload);
+        toast.success(t("Task created"));
+      }
       dispatch({ type: "taskCreated" });
       draftIdRef.current = "";
       onCreated();
@@ -3323,6 +3363,68 @@ function CreateTaskSheet({
 
         <div className="flex-1 overflow-y-auto p-6">
           <div className="grid gap-5">
+            <div className="flex items-center justify-between gap-4 rounded-lg border bg-muted/30 p-3.5">
+              <div className="grid gap-0.5">
+                <Label htmlFor="batch-mode-switch" className="font-medium">
+                  批量多站点排队模式
+                </Label>
+                <span className="text-muted-foreground text-xs">
+                  一行一个站点目标（URL / 域名 / IP），一键拆分为独立任务并按并发上限依次排队执行
+                </span>
+              </div>
+              <Switch
+                id="batch-mode-switch"
+                checked={batchMode}
+                onCheckedChange={(checked) =>
+                  setField({
+                    batchMode: checked,
+                    ...(checked && !timeoutMin ? { timeoutMin: "45" } : {}),
+                  })
+                }
+              />
+            </div>
+            {batchMode && (
+              <div className="grid gap-4 rounded-lg border p-4">
+                <div className="grid gap-2">
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="batch-targets">目标站点列表（每行一个，支持 # 注释，自动去重）</Label>
+                    <Badge variant="secondary">已识别 {parsedBatchTargets.length} 个目标</Badge>
+                  </div>
+                  <Textarea
+                    id="batch-targets"
+                    className="min-h-36 font-mono text-xs"
+                    placeholder={"https://portal.example.com\nhttps://api.example.com\nhttp://10.0.10.25:8080 # 内部测试站"}
+                    value={batchTargets}
+                    onChange={(e) => setField({ batchTargets: e.target.value })}
+                  />
+                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="batch-conc">同时测试站点数（排队并发上限）</Label>
+                    <Input
+                      id="batch-conc"
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={batchConcurrencyLimit}
+                      onChange={(e) => setField({ batchConcurrencyLimit: e.target.value })}
+                    />
+                    <span className="text-muted-foreground text-xs">填 1 即严格按顺序逐站测试，前一站完成自动跑下一站</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 rounded-md border p-3">
+                    <div className="grid gap-0.5">
+                      <Label htmlFor="batch-autoscope" className="text-sm">单站范围自动隔离</Label>
+                      <span className="text-muted-foreground text-xs">为每个任务自动写入该站点的允许范围白名单</span>
+                    </div>
+                    <Switch
+                      id="batch-autoscope"
+                      checked={batchAutoScope}
+                      onCheckedChange={(checked) => setField({ batchAutoScope: checked })}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
             <TaskTemplateControls
               description={description}
               goal={goal}
@@ -3344,10 +3446,10 @@ function CreateTaskSheet({
               portalContainer={sheetContentRef}
             />
             <div className="grid gap-2">
-              <Label htmlFor="name">{t("Name (optional)")}</Label>
+              <Label htmlFor="name">{batchMode ? "任务名称前缀（可选，自动拼接站点名）" : t("Name (optional)")}</Label>
               <Input
                 id="name"
-                placeholder={t("A recognizable name for the task, e.g. Acme website penetration test")}
+                placeholder={batchMode ? "例如：Q4外网资产巡检" : t("A recognizable name for the task, e.g. Acme website penetration test")}
                 value={name}
                 onChange={(e) => setField({ name: e.target.value })}
               />
@@ -3368,11 +3470,11 @@ function CreateTaskSheet({
               </FieldDescription>
             </Field>
             <div className="grid gap-2">
-              <Label htmlFor="description">{t("Description")}</Label>
+              <Label htmlFor="description">{batchMode ? "公共补充说明（可选，支持 {target} 占位符）" : t("Description")}</Label>
               <Textarea
                 id="description"
                 className="min-h-32"
-                placeholder={t("Test target and background, e.g. test the example.com site")}
+                placeholder={batchMode ? "可留空（系统自动生成「授权安全评估目标站点：{target}」），或填写统一测试背景与注意事项" : t("Test target and background, e.g. test the example.com site")}
                 value={description}
                 onChange={(e) => setField({ description: e.target.value })}
               />
@@ -3693,7 +3795,11 @@ function CreateTaskSheet({
           </SheetClose>
           <Button onClick={createTask} disabled={creating || uploading}>
             {creating && <Spinner data-icon="inline-start" />}
-            {creating ? t("Creating") : t("Create")}
+            {creating
+              ? t("Creating")
+              : batchMode
+                ? `批量创建并入队 (${parsedBatchTargets.length})`
+                : t("Create")}
           </Button>
         </SheetFooter>
       </SheetContent>

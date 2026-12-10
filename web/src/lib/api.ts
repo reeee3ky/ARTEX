@@ -141,7 +141,7 @@ export { ApiError, ForbiddenError } from "@/lib/api-fetch";
 export const TARGET_GATE_POSTURE_REFRESH_EVENT = "artex:target-gate-posture-refresh";
 
 function changesTargetGatePosture(method: string | undefined, path: string): boolean {
-  if (method === "POST" && path === "/tasks") return true;
+  if (method === "POST" && (path === "/tasks" || path === "/tasks/batch")) return true;
   if (method === "PATCH" && /^\/tasks\/[^/]+$/.test(path)) return true;
   if (method === "DELETE" && /^\/tasks\/[^/]+$/.test(path)) return true;
   if (method === "PATCH" && /^\/tasks\/[^/]+\/goals\/[^/]+$/.test(path)) return true;
@@ -403,6 +403,50 @@ export const api = {
       intercept_rules: input.interceptRules ?? [], // task-level asset interception rules
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
+    }),
+  createTasksBatch: (input: {
+    targets: string[];
+    concurrencyLimit?: number;
+    autoScope?: boolean;
+    name?: string;
+    categoryId?: number;
+    description: string;
+    goal: string;
+    llmProfileIds?: number[];
+    llmRotate?: boolean;
+    sourceTaskIds?: string[];
+    companyIds?: number[];
+    timeoutSeconds?: number;
+    seedFirstIntent?: boolean;
+    planHeartbeatSeconds?: number;
+    coverageEnabled?: boolean;
+    taskMode?: "goal" | "coverage";
+    coverageProfile?: CoverageProfile;
+    interceptRules?: AssetInterceptRuleInput[];
+    credentials?: TaskCredentialInput[];
+    targetGate?: boolean;
+  }) =>
+    post<{ tasks: Task[]; total: number; running_count: number; queued_count: number }>("/tasks/batch", {
+      targets: input.targets,
+      concurrency_limit: input.concurrencyLimit,
+      auto_scope: input.autoScope ?? true,
+      name: input.name ?? "",
+      category_id: input.categoryId ?? null,
+      description: input.description,
+      goal: input.goal,
+      llm_profile_ids: input.llmProfileIds ?? [],
+      llm_rotate: input.llmRotate ?? false,
+      source_task_ids: input.sourceTaskIds ?? [],
+      company_ids: input.companyIds ?? [],
+      timeout_seconds: input.timeoutSeconds ?? 0,
+      seed_first_intent: input.seedFirstIntent ?? false,
+      plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0,
+      coverage_enabled: input.coverageEnabled ?? true,
+      task_mode: input.taskMode,
+      coverage_profile: input.taskMode === "coverage" ? input.coverageProfile : undefined,
+      intercept_rules: input.interceptRules ?? [],
+      credentials: input.credentials ?? [],
+      target_gate: input.targetGate,
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
