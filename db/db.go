@@ -416,7 +416,13 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon": {"pentest", "worker"},
+	"api-recon":          {"pentest", "worker"},
+	"src-6k":             {"pentest", "worker"},
+	"pentest-vuln-hunt":  {"pentest", "worker", "planner"},
+	"waf-bypass":         {"pentest", "worker"},
+	"multi-hop-pivoting": {"pentest", "worker", "planner"},
+	"intranet-ops":       {"pentest", "worker"},
+	"cve-nday":           {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
