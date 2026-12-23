@@ -1960,6 +1960,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	req.Goal = normalizeOperatorGoal(req.Goal, req.Description, "", len(req.CompanyIDs) > 0 || len(req.InterceptRules) > 0)
 	if err := goalGateCheck(req.Goal); err != nil {
 		writeErr(w, 400, err.Error())
 		return

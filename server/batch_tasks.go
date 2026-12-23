@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -94,6 +95,43 @@ func formatBatchTaskDescription(tmpl, target string) string {
 	return "授权安全评估目标站点：" + target + "\n\n" + trimmed
 }
 
+func extractFirstTargetToken(text string) string {
+	for _, re := range []*regexp.Regexp{goalURLRE, goalDomainRE, goalIPv4RE, goalLocalhostRE, goalPathRE} {
+		if m := strings.TrimSpace(re.FindString(text)); m != "" {
+			return m
+		}
+	}
+	return ""
+}
+
+// normalizeOperatorGoal enriches concise operator goals (especially compact Chinese
+// goals where the target URL/host was entered in Description or Batch Targets) so
+// they carry both the explicit `[Target: ...]` anchor and verifiable acceptance
+// criteria required by goalGateCheck (>= 80 UTF-8 bytes + target anchor).
+func normalizeOperatorGoal(goal, description, explicitTarget string, hasLinkedScope bool) string {
+	g := strings.TrimSpace(goal)
+	if g == "" {
+		g = "全面探测并验证授权目标范围内的中高危安全漏洞"
+	}
+	if explicitTarget != "" {
+		if strings.Contains(g, "{target}") {
+			g = strings.ReplaceAll(g, "{target}", explicitTarget)
+		} else if extractFirstTargetToken(g) == "" {
+			g += " [Target: " + explicitTarget + "]"
+		}
+	} else if extractFirstTargetToken(g) == "" {
+		if fromDesc := extractFirstTargetToken(description); fromDesc != "" {
+			g += " [Target: " + fromDesc + "]"
+		} else if hasLinkedScope {
+			g += " [targetless]"
+		}
+	}
+	if !goalTargetlessRE.MatchString(g) && len(g) < goalMinLen {
+		g += " —— 严格限定在当前任务授权目标范围内执行非破坏性安全验证，所有确认漏洞须附可复现请求响应或命令回执证据。"
+	}
+	return g
+}
+
 func (s *Server) createTasksBatch(w http.ResponseWriter, r *http.Request) {
 	var req createBatchTasksReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -113,13 +151,6 @@ func (s *Server) createTasksBatch(w http.ResponseWriter, r *http.Request) {
 		req.LLMProfileIDs = []int64{*req.LLMProfileID}
 	}
 	if err := s.validateTaskProfileIDs(req.LLMProfileIDs); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if strings.TrimSpace(req.Goal) == "" {
-		req.Goal = "全面探测并验证目标站点授权范围内的中高危安全漏洞，所有发现须附可复现证据。"
-	}
-	if err := goalGateCheck(req.Goal); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -193,7 +224,11 @@ func (s *Server) createTasksBatch(w http.ResponseWriter, r *http.Request) {
 			taskName = prefix + " · " + label
 		}
 		desc := formatBatchTaskDescription(req.Description, target)
-		goal := strings.ReplaceAll(req.Goal, "{target}", target)
+		goal := normalizeOperatorGoal(req.Goal, desc, target, len(companyIDs) > 0 || len(taskRules) > 0)
+		if err := goalGateCheck(goal); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
 
 		t, err := s.m.CreateTaskWithOptions(desc, goal, db.TaskCreateOptions{
 			Name:                taskName,

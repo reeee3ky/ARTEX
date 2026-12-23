@@ -24,4 +24,13 @@ func TestParseBatchTargetLinesAndHostRules(t *testing.T) {
 	if desc != "重点核查越权与接口鉴权：https://a.example.com" {
 		t.Fatalf("unexpected templated description: %q", desc)
 	}
+
+	shortGoal := normalizeOperatorGoal("挖掘漏洞", "测试 https://a.example.com", "", false)
+	if err := goalGateCheck(shortGoal); err != nil {
+		t.Fatalf("expected normalized concise Chinese goal to pass goalGateCheck, got %v (goal=%q)", err, shortGoal)
+	}
+	batchGoal := normalizeOperatorGoal("", "", "https://b.example.com", false)
+	if err := goalGateCheck(batchGoal); err != nil {
+		t.Fatalf("expected normalized batch goal to pass goalGateCheck, got %v (goal=%q)", err, batchGoal)
+	}
 }
