@@ -116,6 +116,22 @@ DO UPDATE SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE`
 	if err != nil {
 		return false, err
 	}
+	if ts.ApprovedByOperator && (ts.Kind == "ip" || ts.Kind == "cidr") && ts.Net != "" {
+		// Also promote any unapproved sibling row of the alternate ip/cidr kind carrying
+		// the exact same CIDR so approving either kind clears the pending state cleanly.
+		altKind := "cidr"
+		if ts.Kind == "cidr" {
+			altKind = "ip"
+		}
+		promoteSibling := `UPDATE task_scope
+			SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE
+			WHERE task_id = $1 AND kind = $2 AND net = $3::cidr AND NOT approved_by_operator`
+		if s.tx != nil {
+			_, _ = s.tx.Exec(promoteSibling, ts.TaskID, altKind, ts.Net)
+		} else {
+			_, _ = s.db.Exec(promoteSibling, ts.TaskID, altKind, ts.Net)
+		}
+	}
 	rows, err := result.RowsAffected()
 	return rows > 0, err
 }
@@ -242,20 +258,28 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		}
 		ts.Domain = d
 	case "ip", "cidr":
-		v := value
+		v := strings.TrimSpace(value)
 		if !strings.Contains(v, "/") {
 			v = ipToHostCIDR(stripHostPort(v))
 			ts.Kind = "ip"
-		} else {
-			ts.Kind = "cidr"
 		}
 		if v == "" {
 			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
 		}
-		if _, _, err := net.ParseCIDR(v); err != nil {
+		_, ipNet, err := net.ParseCIDR(v)
+		if err != nil {
 			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
 		}
-		ts.Net = v
+		ones, bits := ipNet.Mask.Size()
+		if kind == "ip" && ones == bits {
+			// Preserve kind="ip" when the UI/API echoes back a single-host CIDR
+			// ("x.x.x.x/32" or "v6/128") from ScopeApprovalBanner so ON CONFLICT
+			// updates the pending ip row in place instead of inserting a parallel cidr row.
+			ts.Kind = "ip"
+		} else {
+			ts.Kind = "cidr"
+		}
+		ts.Net = ipNet.String()
 	case "icp", "keyword":
 		parsed, err := ParseScopeInput(ScopeInput{Kind: kind, Value: value})
 		if err != nil {

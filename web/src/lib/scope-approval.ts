@@ -28,16 +28,29 @@ export function scopeApprovalTarget(row: TaskScopeRow): { kind: TaskScopeRow["ki
   }
 }
 
+function canonicalNetValue(raw: string): string {
+  const s = raw.trim().toLowerCase();
+  if (!s) return "";
+  if (s.includes("/")) return s;
+  return s.includes(":") ? `${s}/128` : `${s}/32`;
+}
+
 // Egress is granted only by an approved, unexpanded row of THIS task (db/task_scope_egress.go);
 // an approved row inherited from a source task grants nothing, so it must not mask a pending
 // own row. A key approved here still clears identical inherited rows from the list.
 export function pendingScopeApprovals(rows: TaskScopeRow[], taskId: string): ScopeApproval[] {
   const ownTaskID = Number(taskId);
   const approved = new Set<string>();
+  const approvedNets = new Set<string>();
   for (const row of rows) {
     if (row.task_id !== ownTaskID || row.approved_by_operator !== true || row.expanded === true) continue;
     const target = scopeApprovalTarget(row);
-    if (target) approved.add(`${target.kind}:${target.value}`);
+    if (!target) continue;
+    approved.add(`${target.kind}:${target.value}`);
+    if (target.kind === "ip" || target.kind === "cidr") {
+      const net = canonicalNetValue(target.value);
+      if (net) approvedNets.add(net);
+    }
   }
   const seen = new Set<string>();
   const pending: ScopeApproval[] = [];
@@ -46,8 +59,10 @@ export function pendingScopeApprovals(rows: TaskScopeRow[], taskId: string): Sco
     const target = scopeApprovalTarget(row);
     if (!target) continue;
     const key = `${target.kind}:${target.value}`;
-    if (approved.has(key) || seen.has(key)) continue;
-    seen.add(key);
+    const isNet = target.kind === "ip" || target.kind === "cidr";
+    const netKey = isNet ? `net:${canonicalNetValue(target.value)}` : key;
+    if (approved.has(key) || (isNet && approvedNets.has(canonicalNetValue(target.value))) || seen.has(netKey)) continue;
+    seen.add(netKey);
     pending.push({
       key,
       kind: target.kind,

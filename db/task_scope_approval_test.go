@@ -89,3 +89,38 @@ func TestTaskScopeOperatorApprovalBackfillMigration0023(t *testing.T) {
 		t.Fatalf("unexpected source counts manual=%d agent=%d auto=%d", manualCount, agentCount, autoCount)
 	}
 }
+
+func TestAddOperatorScopeApprovesPendingIPWithSlash32(t *testing.T) {
+	dsn := scratchDSN(t, "ts_approve_ip_slash32")
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer d.Close()
+
+	task, err := d.CreateTaskWithOptions("ip-approve-task", "goal", TaskCreateOptions{})
+	if err != nil {
+		t.Fatalf("CreateTaskWithOptions: %v", err)
+	}
+
+	// Agent registers a bare IP -> stored as kind='ip', net='43.129.23.33/32', approved=false.
+	if _, err := d.Assets().AddAgentScope(task.ID, "ip", "43.129.23.33", "agent check", "agent"); err != nil {
+		t.Fatalf("AddAgentScope: %v", err)
+	}
+
+	// ScopeApprovalBanner echoes back kind="ip", value="43.129.23.33/32": must update the ip row in place.
+	if _, err := d.Assets().AddOperatorScope(task.ID, "ip", "43.129.23.33/32", ""); err != nil {
+		t.Fatalf("AddOperatorScope: %v", err)
+	}
+
+	rows, err := d.Assets().ListTaskScope(task.ID)
+	if err != nil {
+		t.Fatalf("ListTaskScope: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 in-place updated row (no duplicate cidr row), got %d: %+v", len(rows), rows)
+	}
+	if rows[0].Kind != "ip" || !rows[0].ApprovedByOperator || rows[0].Expanded {
+		t.Fatalf("expected approved ip row, got %+v", rows[0])
+	}
+}

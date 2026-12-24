@@ -159,3 +159,14 @@ test("label prefers the kind's own field", () => {
     ["acme manual", "api.example.com", "203.0.113.7", "10.0.0.0/8", "Globex"],
   );
 });
+
+test("an approved cidr host mask clears an unapproved ip row for the same address", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 306, task_id: 7, kind: "ip", net: "43.129.23.33/32", approved_by_operator: false }),
+      row({ id: 313, task_id: 7, kind: "cidr", net: "43.129.23.33/32", approved_by_operator: true }),
+    ],
+    "7",
+  );
+  assert.deepEqual(pending, []);
+});
