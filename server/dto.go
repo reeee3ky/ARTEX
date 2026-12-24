@@ -69,6 +69,10 @@ type TaskDTO struct {
 	CoverageRiskClasses []string           `json:"coverage_risk_classes,omitempty"`
 	PlanQuietMode       bool               `json:"plan_quiet_mode"` // planner quiet-mode switch (#86), editable mid-run
 	TargetGate          bool               `json:"target_gate"`     // approval gate for asset targets, opt-in, editable mid-run
+	TimeoutSeconds      int                `json:"timeout_seconds"`
+	TimeoutAction       string             `json:"timeout_action"`
+	DeadlineUnix        int64              `json:"deadline_unix,omitempty"`
+	RemainingSeconds    int64              `json:"remaining_seconds,omitempty"`
 	// Planner recovery state; task detail only, absent without a planner_progress row.
 	Planning *PlanningDTO `json:"planning,omitempty"`
 }
@@ -179,7 +183,50 @@ func taskDTO(t *Task, status string) TaskDTO {
 		CoverageRiskClasses: t.CoverageRiskClasses,
 		PlanQuietMode:       t.PlanQuietMode,
 		TargetGate:          t.targetGate.Load(),
+		TimeoutSeconds:      lifecycle.TimeoutSeconds,
+		TimeoutAction:       defaultTimeoutAction(lifecycle.TimeoutAction),
+		DeadlineUnix:        activeDeadlineUnix(lifecycle, status),
+		RemainingSeconds:    computeRemainingSeconds(lifecycle, status),
 	}
+}
+
+func defaultTimeoutAction(a string) string {
+	if a == db.TaskTimeoutActionPause {
+		return db.TaskTimeoutActionPause
+	}
+	return db.TaskTimeoutActionTimeout
+}
+
+func activeDeadlineUnix(l taskLifecycleState, status string) int64 {
+	if isTerminalStatus(status) || l.Paused || l.Queued || l.TimeoutSeconds <= 0 || l.DeadlineAt <= 0 {
+		return 0
+	}
+	return l.DeadlineAt
+}
+
+func computeRemainingSeconds(l taskLifecycleState, status string) int64 {
+	if isTerminalStatus(status) || l.TimeoutSeconds <= 0 {
+		return 0
+	}
+	if l.Queued {
+		return int64(l.TimeoutSeconds)
+	}
+	if l.Paused {
+		if l.DeadlineAt > 0 && l.PausedAt > 0 {
+			if rem := l.DeadlineAt - l.PausedAt; rem > 0 {
+				return rem
+			}
+			return 0
+		}
+		return int64(l.TimeoutSeconds)
+	}
+	if l.DeadlineAt > 0 {
+		if rem := l.DeadlineAt - time.Now().Unix(); rem > 0 {
+			return rem
+		}
+		return 0
+	}
+	return int64(l.TimeoutSeconds)
 }
 
 // completedRFC renders a unix completion time as RFC3339, or "" when unset (0).

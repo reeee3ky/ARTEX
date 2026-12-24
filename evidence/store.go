@@ -210,6 +210,32 @@ func (s *Store) TrafficExists(ctx context.Context, trafficID string) (bool, erro
 	return s.Traffic.ExchangeExists(ctx, trafficID)
 }
 
+// SuggestIntentTraffic returns up to limit recent HTTP exchanges attributed to
+// (taskID, intentID) as read-only candidate hints. It never auto-binds traffic.
+func (s *Store) SuggestIntentTraffic(_ context.Context, taskID, intentID int64, limit int) ([]db.TrafficCandidate, error) {
+	if s == nil || s.Traffic == nil || intentID <= 0 {
+		return nil, nil
+	}
+	var taskStr string
+	if taskID > 0 {
+		taskStr = fmt.Sprintf("%d", taskID)
+	}
+	rows, err := s.Traffic.QueryByTaskIntent(taskStr, fmt.Sprintf("%d", intentID), limit)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	out := make([]db.TrafficCandidate, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, db.TrafficCandidate{
+			TrafficID: r.ID,
+			Method:    r.Method,
+			URL:       r.URL,
+			Status:    r.Status,
+		})
+	}
+	return out, nil
+}
+
 func (s *Store) Record(ctx context.Context, in db.RecordFindingInput, refs []db.TrafficRef) (out *db.RecordedFinding, err error) {
 	err = s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		if err := db.LockTaskEvidenceTx(tx, in.TaskID); err != nil {

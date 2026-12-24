@@ -21,8 +21,14 @@ import (
 const (
 	settleDrainGrace     = 90 * time.Second // upper bound for running workers to finish gracefully; beyond it, hard cancel
 	deadlinePollInterval = 2 * time.Second  // poll interval while the deadline is unstamped / the LLM is not ready
-	deadlineMaxSleep     = 30 * time.Second // longest single sleep (allows periodic terminal-state re-checks)
+	deadlineMaxSleep     = 2 * time.Second  // bounded sleep so runtime countdown updates/cancellations take effect promptly
 )
+
+// SetAutoPauseHandler wires the server's pause control path for timers configured
+// with timeout_action="pause".
+func (e *Engine) SetAutoPauseHandler(fn func(t *Task) error) {
+	e.onAutoPause = fn
+}
 
 // ---------- settling state ----------
 
@@ -130,7 +136,7 @@ func (e *Engine) resetSettledRun(taskID string) {
 // stampFirstRun records first_run_at + deadline_at on the FIRST real run (LLM ready)
 // of a timeout task, once per process. No-op when the task has no timeout.
 func (e *Engine) stampFirstRun(t *Task) {
-	if t.TimeoutSeconds <= 0 {
+	if t.lifecycleSnapshot().TimeoutSeconds <= 0 {
 		return
 	}
 	if _, loaded := e.stamped.LoadOrStore(t.ID, true); loaded {
@@ -152,11 +158,15 @@ func (e *Engine) stampFirstRun(t *Task) {
 // worker/planner can clamp their wall-clock budget and pick per-run vs task-timeout
 // wrap-up words. final marks the coordinator-driven terminal planner round.
 func (e *Engine) clockCtx(base context.Context, t *Task, final bool) context.Context {
+	snap := t.lifecycleSnapshot()
+	if !final && snap.TimeoutAction == db.TaskTimeoutActionPause {
+		return base // auto-pause preserves running intents as resumable rather than forcing terminal wrap-up
+	}
 	dl := e.taskDeadline(t)
 	if dl <= 0 && !final {
 		return base // no timeout → unchanged behavior
 	}
-	return agent.WithTaskClock(base, agent.TaskClock{DeadlineUnix: dl, BudgetSeconds: t.TimeoutSeconds, Final: final})
+	return agent.WithTaskClock(base, agent.TaskClock{DeadlineUnix: dl, BudgetSeconds: snap.TimeoutSeconds, Final: final})
 }
 
 // ---------- coordinator ----------
@@ -165,7 +175,7 @@ func (e *Engine) clockCtx(base context.Context, t *Task, final bool) context.Con
 // Called from Run() and from the restart reload path, so non-active timeout tasks
 // still get settled after their deadline even without live planner/worker loops.
 func (e *Engine) startDeadlineCoordinator(ctx context.Context, t *Task) {
-	if t == nil || t.TimeoutSeconds <= 0 {
+	if t == nil || t.lifecycleSnapshot().TimeoutSeconds <= 0 {
 		return
 	}
 	e.deleteMu.RLock()
@@ -191,6 +201,7 @@ func (e *Engine) startDeadlineCoordinator(ctx context.Context, t *Task) {
 // is user-paused, and resuming credits the paused interval back onto deadline_at
 // (#1), so the deadline is re-read once the pause ends.
 func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
+	defer e.coordStarted.Delete(t.ID)
 	for {
 		select {
 		case <-ctx.Done():
@@ -200,9 +211,14 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 		if isTerminalStatus(e.m.TaskStatus(t.ID)) {
 			return // already finished (goals met / failed) — nothing to time out
 		}
+		snap := t.lifecycleSnapshot()
+		if snap.TimeoutSeconds <= 0 {
+			e.deadline.Delete(t.ID)
+			return // runtime timer was cancelled
+		}
 		// User pause only (lifecycle flag): Engine.IsPaused also covers the
 		// queue-admission and delete barriers, which do not freeze the budget.
-		if t.lifecycleSnapshot().Paused {
+		if snap.Paused {
 			if sleepCtx(ctx, deadlinePollInterval) {
 				return
 			}
@@ -222,13 +238,60 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 			}
 			continue
 		}
-		if live := t.lifecycleSnapshot().DeadlineAt; live > dl {
-			// A resume credited the pause after this deadline was cached.
-			e.deadline.Store(t.ID, live)
+		fresh := t.lifecycleSnapshot()
+		if fresh.TimeoutSeconds <= 0 {
+			e.deadline.Delete(t.ID)
+			return
+		}
+		if fresh.Paused {
 			continue
+		}
+		if fresh.DeadlineAt > dl {
+			// A resume or runtime timer update moved deadline_at forward after dl was read.
+			e.deadline.Store(t.ID, fresh.DeadlineAt)
+			continue
+		}
+		if fresh.TimeoutAction == db.TaskTimeoutActionPause {
+			e.autoPauseTask(t)
+			return
 		}
 		e.settleTask(ctx, t, false)
 		return
+	}
+}
+
+func (e *Engine) autoPauseTask(t *Task) {
+	if t == nil || e.IsDeleting(t.ID) {
+		return
+	}
+	if isTerminalStatus(e.m.TaskStatus(t.ID)) || t.lifecycleSnapshot().Paused {
+		return
+	}
+	var err error
+	if e.onAutoPause != nil {
+		err = e.onAutoPause(t)
+	} else if e.m != nil {
+		e.Pause(t.ID, agent.AbortPausedByUser)
+		err = e.m.ApplyTaskPause(t.ID)
+	}
+	if err != nil {
+		log.Printf("[deadline] task %s auto-pause failed: %v", t.ID, err)
+		return
+	}
+	// Clear the expired one-shot countdown once paused so clicking Resume later
+	// continues cleanly instead of re-triggering the past deadline.
+	e.deadline.Delete(t.ID)
+	e.stamped.Delete(t.ID)
+	if e.m != nil {
+		_, _, _, _, _ = e.m.SetTaskTimer(t.ID, 0, db.TaskTimeoutActionPause)
+	}
+	log.Printf("[deadline] task %s countdown expired, auto-paused", t.ID)
+	if t.Store != nil {
+		e.emitActivity(t, db.Activity{
+			Worker:  "system",
+			Kind:    "text",
+			Summary: "定时倒计时已到点，任务已自动暂停（点击「恢复」可随时继续执行）",
+		})
 	}
 }
 
@@ -385,6 +448,27 @@ func (e *Engine) ExtendTaskDeadline(ctx context.Context, t *Task, deadlineAt int
 	}
 	if deadlineAt > 0 {
 		e.deadline.Store(t.ID, deadlineAt)
+	}
+	e.startDeadlineCoordinator(ctx, t)
+}
+
+// ApplyTaskTimer syncs the engine's in-memory deadline cache and coordinator
+// goroutine after a runtime timer set/modify/cancel operation.
+func (e *Engine) ApplyTaskTimer(ctx context.Context, t *Task, seconds int, deadlineAt int64) {
+	if e == nil || t == nil {
+		return
+	}
+	if seconds <= 0 {
+		e.deadline.Delete(t.ID)
+		e.stamped.Delete(t.ID)
+		return
+	}
+	if deadlineAt > 0 {
+		e.deadline.Store(t.ID, deadlineAt)
+		e.stamped.Store(t.ID, true)
+	} else {
+		e.deadline.Delete(t.ID)
+		e.stamped.Delete(t.ID)
 	}
 	e.startDeadlineCoordinator(ctx, t)
 }

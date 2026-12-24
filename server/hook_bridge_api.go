@@ -33,6 +33,12 @@ func validHookToken(r *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(given), []byte(expected)) == 1
 }
 
+// TaskScopeRoEModeEnv controls optional RoE behavior for tasks without a
+// company_scope ("off"/"" default = preserve native ARTEX TargetGate/unscoped
+// workflows; "shadow" = audit-only warning without blocking; "enforce" = hard
+// enforce against operator-approved task_scope egress grants).
+const TaskScopeRoEModeEnv = "ARTEX_TASK_SCOPE_ROE"
+
 func (e *Engine) syncTaskScopePolicy(t *Task, numericTaskID int64) {
 	if t == nil || t.Guard == nil || e == nil || e.m == nil || e.m.pg == nil {
 		return
@@ -65,6 +71,38 @@ func (e *Engine) syncTaskScopePolicy(t *Task, numericTaskID int64) {
 		}
 	}
 
+	// Merge operator-approved task_scope egress grants so:
+	//  (1) on company-scoped tasks, operator-approved task_scope expansions (e.g.
+	//      an approved associated IP/subdomain) are honored rather than blocked;
+	//  (2) when ARTEX_TASK_SCOPE_ROE=shadow|enforce is explicitly opted in,
+	//      company-less tasks can audit or enforce operator-approved task_scope.
+	hasApprovedTaskScope := false
+	if numericTaskID > 0 {
+		if grants, err := e.m.pg.TaskEgressGrants(numericTaskID); err == nil {
+			for _, g := range grants {
+				switch g.Kind {
+				case "domain":
+					if d := strings.TrimSpace(g.Value); d != "" {
+						domains = append(domains, d)
+						hasApprovedTaskScope = true
+					}
+				case "cidr":
+					raw := strings.TrimSpace(g.Value)
+					if _, ipnet, err := net.ParseCIDR(raw); err == nil {
+						cidrs = append(cidrs, ipnet)
+						hasApprovedTaskScope = true
+					} else if ip := net.ParseIP(raw); ip != nil {
+						hosts = append(hosts, ip.String())
+						hasApprovedTaskScope = true
+					}
+				}
+			}
+		}
+	}
+
+	taskScopeMode := strings.ToLower(strings.TrimSpace(os.Getenv(TaskScopeRoEModeEnv)))
+	optInTaskScope := hasApprovedTaskScope && (taskScopeMode == "shadow" || taskScopeMode == "enforce")
+
 	blockRules, _ := e.m.pg.ListAssetInterceptRules()
 	var allowRules []db.AssetInterceptRule
 	if numericTaskID > 0 && e.m.assets != nil {
@@ -73,7 +111,7 @@ func (e *Engine) syncTaskScopePolicy(t *Task, numericTaskID int64) {
 			allowRules = ta
 		}
 	}
-	if !hasCompanyScope && len(blockRules) == 0 && len(allowRules) == 0 {
+	if !hasCompanyScope && !optInTaskScope && len(blockRules) == 0 && len(allowRules) == 0 {
 		t.Guard.SetScopePolicy(nil)
 		return
 	}
@@ -98,17 +136,35 @@ func (e *Engine) syncTaskScopePolicy(t *Task, numericTaskID int64) {
 			}
 		}
 	}
-	if hasCompanyScope {
+	exempt := map[string]bool{}
+	if exList, _, err := e.m.pg.TargetExemptions(); err == nil {
+		for _, ex := range exList {
+			if h := strings.ToLower(strings.TrimSpace(ex.Host)); h != "" {
+				exempt[h] = true
+			}
+		}
+	}
+	if e.m.interceptor != nil {
+		for _, ex := range e.m.interceptor.DerivedExemptions() {
+			if h := strings.ToLower(strings.TrimSpace(ex.Host)); h != "" {
+				exempt[h] = true
+			}
+		}
+	}
+	if hasCompanyScope || optInTaskScope {
 		t.Guard.SetScopePolicy(&guard.ScopePolicy{
 			AllowedDomains:     domains,
 			AllowedHosts:       hosts,
 			AllowedCIDRs:       cidrs,
 			VerifiedPivotHosts: pivots,
+			ExemptHosts:        exempt,
 			AssetGateFn:        gateFn,
+			ShadowOnly:         !hasCompanyScope && taskScopeMode == "shadow",
 		})
 	} else {
 		t.Guard.SetScopePolicy(&guard.ScopePolicy{
 			VerifiedPivotHosts:         pivots,
+			ExemptHosts:                exempt,
 			AssetGateFn:                gateFn,
 			AllowUnscopedWhenNoCompany: true,
 		})

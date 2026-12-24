@@ -11,6 +11,7 @@ import {
   BrainIcon,
   CheckIcon,
   CircleAlertIcon,
+  ClockIcon,
   FolderOpenIcon,
   PauseIcon,
   PlayIcon,
@@ -32,6 +33,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Popover,
   PopoverContent,
@@ -354,16 +356,214 @@ function TaskDetailInner() {
     }
   }
 
-  async function extendTaskTimeout(seconds: number) {
-    if (!task || ["done", "failed", "timeout"].includes(task.status)) return;
+function formatTimerCountdown(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (h > 0) return `${h}:${pad(m)}:${pad(sec)}`;
+  return `${pad(m)}:${pad(sec)}`;
+}
+
+function TaskTimerControl({
+  task,
+  terminal,
+  onUpdated,
+}: {
+  task: Task;
+  terminal: boolean;
+  onUpdated: () => void;
+}) {
+  const [open, setOpen] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+  const currentAction: "pause" | "timeout" = task.timeout_action === "timeout" ? "timeout" : "pause";
+  const [action, setAction] = React.useState<"pause" | "timeout">(currentAction);
+  const [customMin, setCustomMin] = React.useState("30");
+  const [nowUnix, setNowUnix] = React.useState(() => Math.floor(Date.now() / 1000));
+
+  React.useEffect(() => {
+    setAction(task.timeout_action === "timeout" ? "timeout" : "pause");
+  }, [task.timeout_action]);
+
+  const hasTimer = Boolean(task.timeout_seconds && task.timeout_seconds > 0);
+  const liveDeadline = task.deadline_unix && task.deadline_unix > 0 && !task.paused && !task.queued ? task.deadline_unix : 0;
+
+  React.useEffect(() => {
+    if (!liveDeadline || terminal) return;
+    setNowUnix(Math.floor(Date.now() / 1000));
+    const timer = window.setInterval(() => {
+      setNowUnix(Math.floor(Date.now() / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [liveDeadline, terminal]);
+
+  const remaining = liveDeadline
+    ? Math.max(0, liveDeadline - nowUnix)
+    : Math.max(0, Math.floor(task.remaining_seconds ?? 0));
+
+  // Refresh once right after a live countdown hits 0 so the UI immediately reflects paused/timeout.
+  const firedRef = React.useRef(0);
+  React.useEffect(() => {
+    if (liveDeadline > 0 && remaining === 0 && firedRef.current !== liveDeadline) {
+      firedRef.current = liveDeadline;
+      const timer = window.setTimeout(onUpdated, 1200);
+      return () => window.clearTimeout(timer);
+    }
+  }, [liveDeadline, remaining, onUpdated]);
+
+  async function applySeconds(seconds: number, nextAction: "pause" | "timeout" = action) {
+    if (busy || terminal) return;
+    setBusy(true);
     try {
-      await api.extendTask(id, seconds);
-      toast.success(t("Task extended by +{minutes}m", { minutes: Math.round(seconds / 60) }));
-      load();
+      await api.setTaskTimer(task.id, seconds, nextAction);
+      if (seconds <= 0) {
+        toast.success(t("Timer cleared (unbounded run)"));
+      } else {
+        const modeLabel = nextAction === "pause" ? t("Auto-pause (resumable)") : t("Timeout wrap-up");
+        toast.success(t("Timer set: {minutes}m ({mode})", { minutes: Math.round(seconds / 60), mode: modeLabel }));
+      }
+      setOpen(false);
+      onUpdated();
     } catch (e) {
-      toast.error(t("Extend failed: {error}", { error: (e as Error).message }));
+      toast.error(t("Failed to update timer: {error}", { error: (e as Error).message }));
+    } finally {
+      setBusy(false);
     }
   }
+
+  async function extend15m() {
+    if (busy || terminal) return;
+    setBusy(true);
+    try {
+      await api.extendTask(task.id, 900);
+      toast.success(t("Task extended by +{minutes}m", { minutes: 15 }));
+      setOpen(false);
+      onUpdated();
+    } catch (e) {
+      toast.error(t("Extend failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const label = !hasTimer
+    ? t("Timer")
+    : task.paused || task.queued
+      ? t("Timer: {remaining} (paused)", { remaining: formatTimerCountdown(remaining) })
+      : task.timeout_action === "pause"
+        ? t("Timer: {remaining} → pause", { remaining: formatTimerCountdown(remaining) })
+        : t("Timer: {remaining} → settle", { remaining: formatTimerCountdown(remaining) });
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          size="sm"
+          variant={hasTimer ? "secondary" : "outline"}
+          disabled={terminal}
+          className={hasTimer ? "font-mono text-xs" : undefined}
+        >
+          <ClockIcon data-icon="inline-start" />
+          {label}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-80">
+        <PopoverHeader>
+          <PopoverTitle>{t("Scheduled countdown")}</PopoverTitle>
+          <PopoverDescription>
+            {t("Run for a set duration, then automatically pause (resumable anytime) or run graceful timeout wrap-up.")}
+          </PopoverDescription>
+        </PopoverHeader>
+        <div className="mt-3 grid gap-3">
+          <div className="grid gap-1.5">
+            <span className="text-muted-foreground text-xs">{t("Expiration action")}</span>
+            <div className="grid grid-cols-2 gap-1 rounded-md border p-0.5">
+              <Button
+                type="button"
+                size="xs"
+                variant={action === "pause" ? "secondary" : "ghost"}
+                disabled={busy}
+                onClick={() => setAction("pause")}
+              >
+                {t("Auto-pause (resumable)")}
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant={action === "timeout" ? "secondary" : "ghost"}
+                disabled={busy}
+                onClick={() => setAction("timeout")}
+              >
+                {t("Timeout wrap-up")}
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid gap-1.5">
+            <span className="text-muted-foreground text-xs">{t("Quick presets")}</span>
+            <div className="flex flex-wrap gap-1.5">
+              {[15, 30, 60, 120, 240].map((mins) => (
+                <Button
+                  key={mins}
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void applySeconds(mins * 60)}
+                >
+                  {mins >= 60 ? t("{hours}h", { hours: mins / 60 }) : t("{minutes}m", { minutes: mins })}
+                </Button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid gap-1.5">
+            <span className="text-muted-foreground text-xs">{t("Custom minutes")}</span>
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                min={1}
+                max={10080}
+                value={customMin}
+                onChange={(e) => setCustomMin(e.target.value)}
+                placeholder={t("Minutes")}
+                className="h-8 text-xs"
+              />
+              <Button
+                type="button"
+                size="sm"
+                disabled={busy || !(Number(customMin) > 0)}
+                onClick={() => void applySeconds(Math.max(1, Math.floor(Number(customMin))) * 60)}
+              >
+                {busy ? <Spinner data-icon="inline-start" /> : null}
+                {t("Apply")}
+              </Button>
+            </div>
+          </div>
+
+          {hasTimer ? (
+            <div className="flex items-center justify-between gap-2 border-t pt-2.5">
+              <Button type="button" size="xs" variant="outline" disabled={busy} onClick={() => void extend15m()}>
+                {t("+15m extend")}
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                className="text-destructive hover:text-destructive"
+                disabled={busy}
+                onClick={() => void applySeconds(0)}
+              >
+                {t("Clear timer (no limit)")}
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
 
   async function archiveTask() {
     if (!task || archiving) return;
@@ -516,15 +716,7 @@ function TaskDetailInner() {
               <TooltipContent>{archiveDisabledReason}</TooltipContent>
             </Tooltip>
           )}
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => void extendTaskTimeout(900)}
-            disabled={terminal}
-            title={t("Extend task timeout by 15 minutes")}
-          >
-            {t("+15m")}
-          </Button>
+          <TaskTimerControl task={task} terminal={terminal} onUpdated={load} />
           <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
             {controlIcon}
             {controlLabel}

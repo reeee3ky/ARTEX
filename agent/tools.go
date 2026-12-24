@@ -1883,6 +1883,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if effIntentID <= 0 {
 			effIntentID = t.ownerNode
 		}
+		if ok, reason := VerifyFindingClaimedDefect(a.Name, a.Summary, a.ConfidenceRationale); !ok {
+			return actool.Errorf(reason), nil
+		}
 		if ok, reason := VerifyFindingGrounded(t.ts, effIntentID, a.Summary, a.Evidence, refs); !ok {
 			return actool.Errorf(reason), nil
 		}
@@ -1956,14 +1959,20 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		result := struct {
 			*db.RecordedFinding
-			EvidenceStatus string `json:"evidence_status"`
-			EvidenceNote   string `json:"evidence_note,omitempty"`
+			EvidenceStatus       string                `json:"evidence_status"`
+			EvidenceNote         string                `json:"evidence_note,omitempty"`
+			CandidateTrafficRefs []db.TrafficCandidate `json:"candidate_traffic_refs,omitempty"`
 		}{RecordedFinding: recorded, EvidenceStatus: "bound"}
 		if len(recorded.Traffic.Bindings) == 0 {
 			result.EvidenceStatus = "not_bound"
 			result.EvidenceNote = "Finding saved without bound traffic (recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset is bound). Bind verified HTTP traffic via bind_finding_traffic or the findings page; for non-HTTP goals, prove the goal with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message. Do not create the finding again."
 			if !findingTrafficBindingEnabled() {
 				result.EvidenceNote = "Finding saved without bound traffic. Automatic agent traffic binding is off: this finding remains visible but cannot close a goal unless traffic is bound manually later (or a non-HTTP goal is proven with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message)."
+			} else if suggester, ok := t.findingRecorder.(AttributedTrafficSuggester); ok && effIntentID > 0 {
+				if cands, serr := suggester.SuggestIntentTraffic(ctx, t.taskID, effIntentID, 5); serr == nil && len(cands) > 0 {
+					result.CandidateTrafficRefs = cands
+					result.EvidenceNote += " Unverified attributed HTTP exchanges from this intent are listed in candidate_traffic_refs as candidates only: inspect with traffic_get and bind only those that genuinely prove the defect via bind_finding_traffic."
+				}
 			}
 		}
 		if ignoredHintNote != "" {

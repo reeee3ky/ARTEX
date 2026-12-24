@@ -170,6 +170,9 @@ type Engine struct {
 	// readiness reports whether a global LLM provider is configured — the signal behind
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
 	readiness func() bool
+	// onAutoPause pauses a task cleanly through the server's control path when a
+	// runtime timer with timeout_action="pause" expires.
+	onAutoPause func(t *Task) error
 }
 
 type taskRuntime struct {
@@ -1538,8 +1541,14 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	workCause := context.Cause(workCtx)
 	killed := workCtx.Err() != nil && ectx.Err() == nil
 	action, completeWork := e.detachWork(intent.ID)
-	if e.m != nil {
-		ReapOrphanIntentProcesses(e.m.dir, wTaskID, iid)
+	reapTerminatedIntent := func() {
+		if e.m != nil {
+			keep := agent.ActiveRelayEndpointsForTask(wTaskID)
+			if e.coord != nil {
+				keep = append(keep, e.coord.ActiveRelayEndpoints(t.ID)...)
+			}
+			ReapOrphanIntentProcessesWithKeep(e.m.dir, wTaskID, iid, keep)
+		}
 	}
 	// A caller may stop waiting and release its in-memory reservation before the
 	// agent honors cancellation. The named context cause remains authoritative and
@@ -1573,6 +1582,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			log.Printf("[worker %s] task %s intent #%d failed to persist the cancel barrier: %v", name, t.ID, intent.ID, controlErr)
 			return true
 		}
+		reapTerminatedIntent()
 		log.Printf("[worker %s] task %s intent #%d stopped, waiting for cancel cleanup", name, t.ID, intent.ID)
 		e.touch(t.ID)
 		return true
@@ -1638,6 +1648,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if err := t.Store.SettleIntentClaim(intent.ID, token, "exhausted"); err != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to persist the timeout-settlement state: %v", name, t.ID, intent.ID, err)
 		}
+		reapTerminatedIntent()
 		log.Printf("[worker %s] task %s intent #%d ended by task-timeout settlement (exhausted), wrote back %s", name, t.ID, intent.ID, wrote)
 		e.touch(t.ID)
 		return true
@@ -1648,6 +1659,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if err := t.Store.SettleIntentClaim(intent.ID, token, "stopped"); err != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to persist the terminal stop: %v", name, t.ID, intent.ID, err)
 		}
+		reapTerminatedIntent()
 		log.Printf("[worker %s] task %s intent #%d cancelled because the task completed (stopped)", name, t.ID, intent.ID)
 		e.touch(t.ID)
 		return true
@@ -1664,6 +1676,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if err := t.Store.SettleIntentClaim(intent.ID, token, "stopped"); err != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to persist the planner stop: %v", name, t.ID, intent.ID, err)
 		}
+		reapTerminatedIntent()
 		log.Printf("[worker %s] task %s intent #%d killed (stopped)", name, t.ID, intent.ID)
 		e.touch(t.ID)
 		t.Notify()
@@ -1697,6 +1710,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			return true // taken over: the intent is not finished, its new claimer reports the result
 		}
 	}
+	reapTerminatedIntent()
 	log.Printf("[worker %s] task %s intent #%d finished: %s (wrote back %s)", name, t.ID, intent.ID, state, wrote)
 	e.touch(t.ID)
 	t.NotifyDone(intent.ID) // results changed the graph -> wake the planner (with the just-finished intent id)

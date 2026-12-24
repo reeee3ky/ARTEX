@@ -412,10 +412,33 @@ type RecordFindingInput struct {
 	AssetIDs                                             []int64
 }
 
+// TrafficCandidate is a read-only attributed HTTP exchange candidate surfaced as a
+// hint when a finding is saved without explicit traffic_refs. It is never auto-bound
+// and never treated as verified proof until an agent or operator verifies and binds it.
+type TrafficCandidate struct {
+	TrafficID string `json:"traffic_id"`
+	Method    string `json:"method"`
+	URL       string `json:"url"`
+	Status    int    `json:"status"`
+}
+
 type RecordedFinding struct {
 	FindingID int64           `json:"finding_id,string"`
 	NodeID    int64           `json:"finding_node_id,string"`
+	ClaimHash string          `json:"claim_hash,omitempty"`
 	Traffic   *FindingTraffic `json:"traffic"`
+}
+
+// ComputeFindingClaimHash computes a canonical SHA-256 digest over a finding's
+// core claim fields (name, vulnclass, summary, evidence) so claim revisions can
+// be tracked additively without altering SQL table schemas.
+func ComputeFindingClaimHash(name, vulnClass, summary, evidence string) string {
+	norm := func(s string) string {
+		return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ")
+	}
+	canonical := norm(name) + "\n" + norm(vulnClass) + "\n" + norm(summary) + "\n" + norm(evidence)
+	sum := sha256.Sum256([]byte(canonical))
+	return hex.EncodeToString(sum[:])
 }
 
 // ctx is passed in by the caller for this transaction (rather than taking
@@ -448,8 +471,9 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 	// ("High" -> "high"): the severity counters and the min_severity filter of
 	// the notification channels compare it exactly.
 	in.Severity = strings.ToLower(strings.TrimSpace(in.Severity))
-	payload, _ := json.Marshal(map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}})
-	out := &RecordedFinding{}
+	claimHash := ComputeFindingClaimHash(in.Name, in.VulnClass, in.Summary, in.Evidence)
+	payload, _ := json.Marshal(map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "claim_hash": claimHash, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}})
+	out := &RecordedFinding{ClaimHash: claimHash}
 	if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin)
 VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string(payload), in.Worker).Scan(&out.NodeID); err != nil {
 		return nil, err

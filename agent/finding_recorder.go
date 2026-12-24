@@ -20,6 +20,14 @@ type TrafficCaptureChecker interface {
 	TrafficExists(ctx context.Context, trafficID string) (bool, error)
 }
 
+// AttributedTrafficSuggester is an optional read-only capability implemented by
+// evidence stores backed by an attributed MITM traffic index. When report_finding
+// saves an unbound finding and traffic binding is enabled, candidate traffic IDs
+// from the same intent are surfaced strictly as suggestions (never auto-bound).
+type AttributedTrafficSuggester interface {
+	SuggestIntentTraffic(ctx context.Context, taskID, intentID int64, limit int) ([]db.TrafficCandidate, error)
+}
+
 func (t *ToolSet) SetFindingRecorder(r FindingRecorder)   { t.findingRecorder = r }
 func (w *Worker) SetFindingRecorder(r FindingRecorder)    { w.findingRecorder = r }
 func (p *Planner) SetFindingRecorder(r FindingRecorder)   { p.findingRecorder = r }

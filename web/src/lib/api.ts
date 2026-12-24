@@ -376,6 +376,7 @@ export const api = {
     sourceTaskIds?: string[];
     companyIds?: number[];
     timeoutSeconds?: number;
+    timeoutAction?: "pause" | "timeout";
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
@@ -395,6 +396,7 @@ export const api = {
       source_task_ids: input.sourceTaskIds ?? [],
       company_ids: input.companyIds ?? [],
       timeout_seconds: input.timeoutSeconds ?? 0,
+      timeout_action: input.timeoutAction,
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = the backend normalizes to the default 600 (10min)
       coverage_enabled: input.coverageEnabled ?? true, // on by default; false disables the asset coverage feature
@@ -417,6 +419,7 @@ export const api = {
     sourceTaskIds?: string[];
     companyIds?: number[];
     timeoutSeconds?: number;
+    timeoutAction?: "pause" | "timeout";
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
@@ -439,6 +442,7 @@ export const api = {
       source_task_ids: input.sourceTaskIds ?? [],
       company_ids: input.companyIds ?? [],
       timeout_seconds: input.timeoutSeconds ?? 0,
+      timeout_action: input.timeoutAction,
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0,
       coverage_enabled: input.coverageEnabled ?? true,
@@ -502,6 +506,14 @@ export const api = {
       deadline_at: number;
       remaining_seconds: number;
     }>(`/tasks/${id}/extend`, { seconds }),
+  setTaskTimer: (id: string, seconds: number, action: "pause" | "timeout") =>
+    put<{
+      id: string;
+      timeout_seconds: number;
+      timeout_action: "pause" | "timeout";
+      deadline_unix: number;
+      remaining_seconds: number;
+    }>(`/tasks/${id}/timer`, { seconds, action }),
   // ---- shared browser (Function → Browser) ----
   browserStatus: () => get<SharedBrowserStatus>("/browser/status").then((s) => ({ ...s, tabs: arr(s.tabs) })),
   browserStart: () => post<SharedBrowserStatus>("/browser/start"),

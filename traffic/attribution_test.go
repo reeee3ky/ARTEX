@@ -109,4 +109,12 @@ func TestAttributionHeadersStrippedBeforeTargetAndIndexedByIntent(t *testing.T) 
 	if len(matchedProxyAuth) != 1 {
 		t.Fatalf("expected 1 exchange attributed via Proxy-Authorization to intent 777, got %d", len(matchedProxyAuth))
 	}
+	byTaskIntent, err := tr.QueryByTaskIntent("42", "777", 5)
+	if err != nil || len(byTaskIntent) != 1 {
+		t.Fatalf("expected QueryByTaskIntent(42, 777) -> 1 row, got len=%d err=%v", len(byTaskIntent), err)
+	}
+	wrongTask, err := tr.QueryByTaskIntent("999", "777", 5)
+	if err != nil || len(wrongTask) != 0 {
+		t.Fatalf("expected QueryByTaskIntent(999, 777) -> 0 rows, got len=%d err=%v", len(wrongTask), err)
+	}
 }

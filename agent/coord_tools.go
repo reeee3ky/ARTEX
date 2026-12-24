@@ -46,6 +46,31 @@ var defaultNativeCoord = &NativeCoordinator{
 	banners: map[string]string{},
 }
 
+var authCursorFileMu sync.Mutex
+
+// ActiveRelayEndpointsForTask returns registered relay local/target endpoints for
+// taskID so orphan process cleanup never kills shared port-forward relays.
+func ActiveRelayEndpointsForTask(taskID int64) []string {
+	if taskID <= 0 {
+		return nil
+	}
+	prefix := fmt.Sprintf("%d|", taskID)
+	defaultNativeCoord.mu.Lock()
+	defer defaultNativeCoord.mu.Unlock()
+	var out []string
+	for k, tgt := range defaultNativeCoord.relays {
+		if local, ok := strings.CutPrefix(k, prefix); ok {
+			if local != "" {
+				out = append(out, local)
+			}
+			if tgt != "" {
+				out = append(out, tgt)
+			}
+		}
+	}
+	return out
+}
+
 func normCoordHost(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	if idx := strings.Index(s, "://"); idx >= 0 {
@@ -316,6 +341,7 @@ func (t *ToolSet) synthesizeIdentityCursorTool() actool.CoreTool {
 			cands := SynthesizeIdentityPatterns(texts, a.ExtraUsers, 30)
 
 			cursorPath := filepath.Join(os.TempDir(), fmt.Sprintf("artex-auth-cursors-t%d.json", t.taskID))
+			authCursorFileMu.Lock()
 			cursors := map[string]int{}
 			if raw, err := os.ReadFile(cursorPath); err == nil {
 				_ = json.Unmarshal(raw, &cursors)
@@ -326,9 +352,11 @@ func (t *ToolSet) synthesizeIdentityCursorTool() actool.CoreTool {
 					_ = os.WriteFile(cursorPath, b, 0o600)
 				}
 			}
+			saved := cursors[tgt]
+			authCursorFileMu.Unlock()
 			return jsonResult(map[string]any{
 				"target":                 tgt,
-				"saved_cursor":           cursors[tgt],
+				"saved_cursor":           saved,
 				"synthesized_candidates": cands,
 			})
 		},

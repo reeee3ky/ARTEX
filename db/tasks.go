@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -43,9 +44,11 @@ type Task struct {
 	CreatedAt     time.Time  `json:"created_at"`
 	CompletedAt   *time.Time `json:"completed_at,omitempty"` // when it entered a terminal state (done/failed/timeout); nil for non-terminal
 	// Task-level timeout (see the task-level timeout and wrap-up design doc).
-	TimeoutSeconds int        `json:"timeout_seconds"`        // 0=no time limit
-	FirstRunAt     *time.Time `json:"first_run_at,omitempty"` // when it first actually started running (not created_at); nil=not yet run
-	DeadlineAt     *time.Time `json:"deadline_at,omitempty"`  // = first_run_at + timeout_seconds, shifted forward by paused intervals on resume; nil=unlimited or not yet run
+	TimeoutSeconds int        `json:"timeout_seconds"`          // 0=no time limit
+	TimeoutAction  string     `json:"timeout_action,omitempty"` // "timeout" (default) or "pause"
+	FirstRunAt     *time.Time `json:"first_run_at,omitempty"`   // when it first actually started running (not created_at); nil=not yet run
+	DeadlineAt     *time.Time `json:"deadline_at,omitempty"`    // = first_run_at + timeout_seconds, shifted forward by paused intervals on resume; nil=unlimited or not yet run
+	PausedAt       *time.Time `json:"paused_at,omitempty"`      // when user pause started; nil when not paused
 	// planner heartbeat trigger interval (seconds): when this much time has passed since the
 	// last plan round ended / the task started, with no trigger in between → trigger a round.
 	// Floor = default = 300 (5min); anything lower is raised to 300 (normalized in CreateTask). See docs/planner-trigger-impl-plan.md
@@ -168,6 +171,7 @@ type TaskCreateOptions struct {
 	CompanyIDs           []int64
 	LLMProfileIDs        []int64
 	TimeoutSeconds       int
+	TimeoutAction        string // "timeout" (default) or "pause"
 	PlanHeartbeatSeconds int
 	// PlanQuietMode is the per-task quiet-mode switch; nil = default on (#86).
 	PlanQuietMode *bool
@@ -246,6 +250,10 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	if opts.TimeoutSeconds < 0 {
 		opts.TimeoutSeconds = 0
 	}
+	timeoutAction, err := NormalizeTaskTimeoutAction(opts.TimeoutAction)
+	if err != nil {
+		return nil, err
+	}
 	opts.PlanHeartbeatSeconds = normalizeHeartbeat(opts.PlanHeartbeatSeconds)
 	taskMode, coverageProfile, coverageRiskClasses, err := NormalizeTaskModeAndCoverage(opts.TaskMode, opts.CoverageProfile, opts.CoverageRiskClasses)
 	if err != nil {
@@ -287,7 +295,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		LLMProfileIDs:  append([]int64(nil), opts.LLMProfileIDs...),
 		SourceTaskIDs:  append([]int64(nil), opts.SourceTaskIDs...),
 		CompanyIDs:     append([]int64(nil), opts.CompanyIDs...),
-		TimeoutSeconds: opts.TimeoutSeconds, PlanHeartbeatSeconds: opts.PlanHeartbeatSeconds,
+		TimeoutSeconds: opts.TimeoutSeconds, TimeoutAction: timeoutAction, PlanHeartbeatSeconds: opts.PlanHeartbeatSeconds,
 		PlanQuietMode:       quietMode,
 		CoverageEnabled:     coverageEnabled,
 		TaskMode:            taskMode,
@@ -308,9 +316,9 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		t.TargetGate = hasScope
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON)).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, timeout_action, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, timeoutAction, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON)).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	if err := insertTaskRelations(tx, t.ID, opts.SourceTaskIDs); err != nil {
@@ -514,12 +522,12 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb)`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(timeout_action,'timeout'), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, paused_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb)`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
 	var rawRiskClasses []byte
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses); err != nil {
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.TimeoutAction, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.PausedAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses); err != nil {
 		return nil, err
 	}
 	if len(rawRiskClasses) > 0 {
@@ -527,6 +535,9 @@ func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	}
 	if t.TaskMode == "" {
 		t.TaskMode = TaskModeGoal
+	}
+	if t.TimeoutAction == "" {
+		t.TimeoutAction = TaskTimeoutActionTimeout
 	}
 	t.Pinned = t.PinnedAt != nil
 	return &t, nil
@@ -924,4 +935,69 @@ UPDATE tasks
  WHERE id = $1 AND deleted_at IS NULL
  RETURNING timeout_seconds, deadline_at`, id, addSeconds).Scan(&timeoutSeconds, &deadline)
 	return timeoutSeconds, deadline, err
+}
+
+const (
+	TaskTimeoutActionTimeout = "timeout"
+	TaskTimeoutActionPause   = "pause"
+)
+
+var ErrTaskTimeoutActionInvalid = errors.New("timeout_action must be timeout or pause")
+
+func NormalizeTaskTimeoutAction(action string) (string, error) {
+	a := strings.ToLower(strings.TrimSpace(action))
+	switch a {
+	case "", TaskTimeoutActionTimeout:
+		return TaskTimeoutActionTimeout, nil
+	case TaskTimeoutActionPause:
+		return TaskTimeoutActionPause, nil
+	default:
+		return "", ErrTaskTimeoutActionInvalid
+	}
+}
+
+// SetTaskTimer configures, replaces, or clears (seconds == 0) a task's runtime
+// countdown and expiration action ("pause" or "timeout") at any point before
+// terminal completion — including tasks originally created unbounded.
+func (d *DB) SetTaskTimer(id int64, seconds int, action string) (int, string, *time.Time, *time.Time, error) {
+	if seconds < 0 {
+		return 0, "", nil, nil, fmt.Errorf("seconds must be >= 0")
+	}
+	normAction, err := NormalizeTaskTimeoutAction(action)
+	if err != nil {
+		return 0, "", nil, nil, err
+	}
+	var outSeconds int
+	var outAction string
+	var deadline, pausedAt *time.Time
+	if seconds == 0 {
+		err = d.QueryRow(`
+UPDATE tasks
+   SET timeout_seconds = 0,
+       timeout_action  = $2,
+       deadline_at     = NULL
+ WHERE id = $1 AND deleted_at IS NULL
+ RETURNING timeout_seconds, timeout_action, deadline_at, paused_at`, id, normAction).
+			Scan(&outSeconds, &outAction, &deadline, &pausedAt)
+		return outSeconds, outAction, deadline, pausedAt, err
+	}
+	err = d.QueryRow(`
+UPDATE tasks
+   SET timeout_seconds = $2::integer,
+       timeout_action  = $3,
+       first_run_at    = CASE
+           WHEN queued THEN first_run_at
+           WHEN paused THEN COALESCE(first_run_at, paused_at, now())
+           ELSE COALESCE(first_run_at, now()) END,
+       paused_at       = CASE
+           WHEN paused THEN COALESCE(paused_at, now())
+           ELSE paused_at END,
+       deadline_at     = CASE
+           WHEN queued THEN NULL
+           WHEN paused THEN COALESCE(paused_at, now()) + make_interval(secs => $2::double precision)
+           ELSE now() + make_interval(secs => $2::double precision) END
+ WHERE id = $1 AND deleted_at IS NULL
+ RETURNING timeout_seconds, timeout_action, deadline_at, paused_at`, id, seconds, normAction).
+		Scan(&outSeconds, &outAction, &deadline, &pausedAt)
+	return outSeconds, outAction, deadline, pausedAt, err
 }

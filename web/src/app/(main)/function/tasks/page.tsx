@@ -3197,6 +3197,7 @@ function CreateTaskSheet({
     llmProfileIDs,
     llmRotate,
     timeoutMin,
+    timeoutAction,
     heartbeatMin,
     seedFirstIntent,
     coverageEnabled,
@@ -3297,6 +3298,7 @@ function CreateTaskSheet({
         sourceTaskIds: sourceTaskIDs,
         companyIds: companyIDs,
         timeoutSeconds: timeoutSec,
+        timeoutAction,
         seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
@@ -3657,18 +3659,38 @@ function CreateTaskSheet({
               <CollapsibleContent className="grid gap-5 pt-5">
                 <div className="grid gap-2">
                   <Label htmlFor="timeout-min">{t("Task timeout (minutes, optional)")}</Label>
-                  <Input
-                    id="timeout-min"
-                    type="number"
-                    min={0}
-                    className="w-40"
-                    placeholder={t("Empty = no limit")}
-                    value={timeoutMin}
-                    onChange={(e) => setField({ timeoutMin: e.target.value })}
-                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      id="timeout-min"
+                      type="number"
+                      min={0}
+                      className="w-40"
+                      placeholder={t("Empty = no limit")}
+                      value={timeoutMin}
+                      onChange={(e) => setField({ timeoutMin: e.target.value })}
+                    />
+                    <div className="inline-flex rounded-md border p-0.5">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant={timeoutAction === "pause" ? "secondary" : "ghost"}
+                        onClick={() => setField({ timeoutAction: "pause" })}
+                      >
+                        {t("Auto-pause (resumable)")}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant={timeoutAction === "timeout" ? "secondary" : "ghost"}
+                        onClick={() => setField({ timeoutAction: "timeout" })}
+                      >
+                        {t("Timeout wrap-up")}
+                      </Button>
+                    </div>
+                  </div>
                   <p className="text-muted-foreground text-xs">
                     {t(
-                      "When the time is up, a graceful wind-down is triggered (each agent writes back + the planner makes the final verdict) and the task enters the timeout terminal state.",
+                      "Run for a set duration, then automatically pause (resumable anytime) or run graceful timeout wrap-up.",
                     )}
                   </p>
                 </div>

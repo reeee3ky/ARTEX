@@ -1279,6 +1279,7 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
   const allEntries = view?.entries ?? [];
   const recent = newestFirstEgressEntries(allEntries, egressRecentLimit);
   const olderHidden = olderEgressEntriesHidden(allEntries.length, recent.length, Boolean(view?.entries_truncated));
+  const sandboxOff = view?.sandbox_mode === "off";
 
   return (
     <Card>
@@ -1293,62 +1294,80 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         {err ? <p className="text-xs text-red-500">{err}</p> : null}
-        {view?.scope_error ? <p className="text-xs text-amber-600 dark:text-amber-400">{view.scope_error}</p> : null}
+        {view ? (
+          <>
+            {view.scope_error ? <p className="text-xs text-amber-600 dark:text-amber-400">{view.scope_error}</p> : null}
 
-        <div className="flex flex-col gap-1.5">
-          <div className="text-muted-foreground text-xs">{t("Enforced allowlist")}</div>
-          {domains.length + cidrs.length > 0 ? (
-            <div className="flex flex-wrap gap-1">
-              {[...domains, ...cidrs].map((value) => (
-                <Badge key={value} variant="outline" className="font-mono">
-                  {value}
-                </Badge>
-              ))}
+            <div className="flex flex-col gap-1.5">
+              <div className="text-muted-foreground text-xs">{t("Enforced allowlist")}</div>
+              {domains.length + cidrs.length > 0 ? (
+                <div className="flex flex-wrap gap-1">
+                  {[...domains, ...cidrs].map((value) => (
+                    <Badge key={value} variant="outline" className="font-mono">
+                      {value}
+                    </Badge>
+                  ))}
+                </div>
+              ) : sandboxOff ? (
+                <p className="text-muted-foreground text-xs">
+                  {t("No explicit task scope allowlist is configured (sandbox=off).")}
+                </p>
+              ) : (
+                <p className="text-xs text-amber-600 dark:text-amber-400">
+                  {t("The allowlist is empty: the proxy denies every connection until an operator approves task scope.")}
+                </p>
+              )}
+              {allowRuleCount > 0 ? (
+                <p className="text-muted-foreground text-xs">
+                  {t("Task allow rules also grant egress: {count}.", { count: allowRuleCount })}
+                </p>
+              ) : null}
             </div>
-          ) : (
-            <p className="text-xs text-amber-600 dark:text-amber-400">
-              {t("The allowlist is empty: the proxy denies every connection until an operator approves task scope.")}
-            </p>
-          )}
-          {allowRuleCount > 0 ? (
-            <p className="text-muted-foreground text-xs">
-              {t("Task allow rules also grant egress: {count}.", { count: allowRuleCount })}
-            </p>
-          ) : null}
-        </div>
 
-        <div className="text-muted-foreground text-xs">
-          {view?.audit_written ? (
-            <span>
-              {formatBytes(view.audit_size)} ·{" "}
-              {view.audit_mtime ? new Date(view.audit_mtime).toLocaleString(intlLocale) : "—"} ·{" "}
-              {t("decisions from egress.jsonl")}
-            </span>
-          ) : (
-            <span>{t("The per-task audit file is not being written yet.")}</span>
-          )}
-        </div>
+            {sandboxOff && !view.audit_written && recent.length === 0 ? (
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "Container sandbox egress proxy is off; traffic uses the configured recording/global proxy and RoE tool guards instead of egress.jsonl.",
+                )}
+              </p>
+            ) : (
+              <>
+                <div className="text-muted-foreground text-xs">
+                  {view.audit_written ? (
+                    <span>
+                      {formatBytes(view.audit_size)} ·{" "}
+                      {view.audit_mtime ? new Date(view.audit_mtime).toLocaleString(intlLocale) : "—"} ·{" "}
+                      {t("decisions from egress.jsonl")}
+                    </span>
+                  ) : (
+                    <span>{t("The per-task audit file is not being written yet.")}</span>
+                  )}
+                </div>
 
-        {recent.length > 0 ? (
-          <div className="flex flex-col gap-1">
-            {recent.map((entry, i) => (
-              <div
-                key={egressEntryKey(i, entry)}
-                className="flex items-center gap-2 rounded-md border px-2 py-1 text-xs"
-              >
-                <span className="min-w-0 flex-1 truncate font-mono">
-                  {entry.host}:{entry.port}
-                </span>
-                <Badge variant={egressDecisionVariant(entry.decision)}>{entry.decision}</Badge>
-                <span className="text-muted-foreground truncate font-mono">{entry.resolved_ip}</span>
-                <span className="text-muted-foreground shrink-0">{formatShortDateTime(entry.ts)}</span>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="text-muted-foreground text-xs">{t("No decisions recorded yet.")}</p>
-        )}
-        {olderHidden ? <p className="text-muted-foreground text-xs">{t("Older entries are not shown.")}</p> : null}
+                {recent.length > 0 ? (
+                  <div className="flex flex-col gap-1">
+                    {recent.map((entry, i) => (
+                      <div
+                        key={egressEntryKey(i, entry)}
+                        className="flex items-center gap-2 rounded-md border px-2 py-1 text-xs"
+                      >
+                        <span className="min-w-0 flex-1 truncate font-mono">
+                          {entry.host}:{entry.port}
+                        </span>
+                        <Badge variant={egressDecisionVariant(entry.decision)}>{entry.decision}</Badge>
+                        <span className="text-muted-foreground truncate font-mono">{entry.resolved_ip}</span>
+                        <span className="text-muted-foreground shrink-0">{formatShortDateTime(entry.ts)}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-muted-foreground text-xs">{t("No decisions recorded yet.")}</p>
+                )}
+                {olderHidden ? <p className="text-muted-foreground text-xs">{t("Older entries are not shown.")}</p> : null}
+              </>
+            )}
+          </>
+        ) : null}
       </CardContent>
     </Card>
   );

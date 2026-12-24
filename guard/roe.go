@@ -15,14 +15,16 @@ type ScopePolicy struct {
 	AllowedHosts               []string
 	AllowedCIDRs               []*net.IPNet
 	VerifiedPivotHosts         map[string]bool
+	ExemptHosts                map[string]bool                  // platform/operator target-gate exempt hosts
 	BlockedHosts               map[string]string                // exact host/domain -> reason
 	AssetGateFn                func(host string) (bool, string) // optional task/global AssetInterceptRule evaluator
 	AllowUnscopedWhenNoCompany bool
+	ShadowOnly                 bool // when true, record audit warning without blocking execution
 }
 
 var (
 	reURLHost = regexp.MustCompile(`(?i)\b(?:https?|ftp|ssh|ws|wss)://([^\s/'"<>:;]+)`)
-	reIPv4    = regexp.MustCompile(`\b(\d{1,3}(?:\.\d{1,3}){3})\b`)
+	reIPv4    = regexp.MustCompile(`(\d{1,3}(?:\.\d{1,3}){3})`)
 )
 
 func (g *Guard) SetScopePolicy(p *ScopePolicy) {
@@ -37,9 +39,15 @@ func (g *Guard) scopePolicy() *ScopePolicy {
 	return g.scope
 }
 
+// extractTargetHosts inspects ONLY tools that actually initiate network or shell
+// execution. Graph bookkeeping tools (record_fact, report_finding, insert_assets,
+// add_hint, record_coverage) and local workspace file tools (Read, Write, Edit,
+// MultiEdit, Grep, Glob, LS) never dial network targets directly, so URLs/IPs/versions
+// quoted inside facts, findings, or scripts must never be blocked by RoE.
 func extractTargetHosts(toolName string, raw json.RawMessage) []string {
-	text := string(raw)
-	if toolName == "WebFetch" {
+	var text string
+	switch toolName {
+	case "WebFetch":
 		var in struct {
 			URL string `json:"url"`
 		}
@@ -48,7 +56,42 @@ func extractTargetHosts(toolName string, raw json.RawMessage) []string {
 				return []string{strings.ToLower(u.Hostname())}
 			}
 		}
+		return nil
+	case "check_channel_reachability":
+		var in struct {
+			Address string `json:"address"`
+		}
+		if json.Unmarshal(raw, &in) == nil && strings.TrimSpace(in.Address) != "" {
+			addr := strings.TrimSpace(in.Address)
+			if h, _, err := net.SplitHostPort(addr); err == nil {
+				h = strings.Trim(strings.ToLower(strings.TrimSpace(h)), "[]")
+				if h != "" {
+					return []string{h}
+				}
+			}
+		}
+		return nil
+	case "Bash", "shell_open":
+		var in struct {
+			Command string `json:"command"`
+		}
+		if json.Unmarshal(raw, &in) != nil {
+			return nil
+		}
+		text = in.Command
+	case "shell_send":
+		var in struct {
+			Text  string `json:"text"`
+			Paste string `json:"paste"`
+		}
+		if json.Unmarshal(raw, &in) != nil {
+			return nil
+		}
+		text = in.Text + "\n" + in.Paste
+	default:
+		return nil
 	}
+
 	seen := map[string]bool{}
 	var out []string
 	add := func(h string) {
@@ -68,9 +111,26 @@ func extractTargetHosts(toolName string, raw json.RawMessage) []string {
 	for _, m := range reURLHost.FindAllStringSubmatch(text, -1) {
 		add(m[1])
 	}
-	for _, m := range reIPv4.FindAllStringSubmatch(text, -1) {
-		if net.ParseIP(m[1]) != nil {
-			add(m[1])
+	for _, idx := range reIPv4.FindAllStringIndex(text, -1) {
+		// Ignore 4-octet version/OID tokens embedded in identifiers, package names,
+		// or banner/version prefixes such as "v1.2.3.4", "Apache/2.4.58.1", "pkg-1.2.3.4",
+		// or "1.2.3.4.5" (URLs with "://" are already extracted by reURLHost above).
+		if idx[0] > 0 {
+			prev := text[idx[0]-1]
+			isURLSchemeSep := prev == '/' && idx[0] >= 3 && text[idx[0]-3:idx[0]] == "://"
+			if !isURLSchemeSep && (prev == '/' || prev == '-' || prev == '.' || (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_') {
+				continue
+			}
+		}
+		if idx[1] < len(text) {
+			next := text[idx[1]]
+			if next == '.' || (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || (next >= '0' && next <= '9') || next == '_' {
+				continue
+			}
+		}
+		cand := text[idx[0]:idx[1]]
+		if net.ParseIP(cand) != nil {
+			add(cand)
 		}
 	}
 	return out
@@ -106,6 +166,9 @@ func (p *ScopePolicy) CheckTarget(host string) (bool, string) {
 		}
 	}
 	if p.VerifiedPivotHosts != nil && p.VerifiedPivotHosts[h] {
+		return true, ""
+	}
+	if p.ExemptHosts != nil && p.ExemptHosts[h] {
 		return true, ""
 	}
 	if p.AllowUnscopedWhenNoCompany {

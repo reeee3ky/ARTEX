@@ -89,6 +89,10 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	if policy := g.scopePolicy(); policy != nil {
 		for _, host := range extractTargetHosts(ev.ToolName, ev.Input) {
 			if ok, reason := policy.CheckTarget(host); !ok {
+				if policy.ShadowOnly {
+					g.record(ev.ToolName, "shadow_warn", reason, cmd)
+					continue
+				}
 				return g.block(ev.ToolName, systemBlockMessage(reason), cmd)
 			}
 		}

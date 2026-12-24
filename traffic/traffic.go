@@ -2649,6 +2649,47 @@ func (t *Traffic) QueryAttributed(host, intentID, contains, bodyContains string,
 	return out, rows.Err()
 }
 
+// QueryByTaskIntent returns the newest captured HTTP exchanges attributed to a
+// specific (taskID, intentID) pair via Proxy-Authorization or attribution headers.
+// Used solely for read-only candidate suggestions; never mutates or binds traffic.
+func (t *Traffic) QueryByTaskIntent(taskID, intentID string, limit int) ([]ExchangeMeta, error) {
+	if t == nil || t.db == nil {
+		return nil, nil
+	}
+	intent := strings.TrimSpace(intentID)
+	if intent == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 5
+	}
+	if limit > 10 {
+		limit = 10
+	}
+	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path FROM exchanges WHERE intent_id=?`
+	args := []any{intent}
+	if task := strings.TrimSpace(taskID); task != "" {
+		q += ` AND (task_id=? OR task_id='')`
+		args = append(args, task)
+	}
+	q += ` ORDER BY ts DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := t.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ExchangeMeta
+	for rows.Next() {
+		var m ExchangeMeta
+		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 // normalizeSearchHost accepts the forms agents commonly have at hand while
 // keeping the stored host (URL.Hostname()) as the canonical host key. A port,
 // when supplied, is applied to the URL authority so captures from different

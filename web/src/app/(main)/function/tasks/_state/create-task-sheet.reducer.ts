@@ -48,6 +48,8 @@ export type CreateTaskForm = {
   llmRotate: boolean;
   /** Task-level timeout (minutes); empty/0 = no limit. */
   timeoutMin: string;
+  /** Expiration action when timeoutMin > 0: "pause" (resumable) or "timeout" (settle). */
+  timeoutAction: "pause" | "timeout";
   /** Planner heartbeat (minutes); default 10, minimum 10 (matching the backend). */
   heartbeatMin: string;
   /** Dispatch a seed intent at creation so the worker starts without waiting for the first planner round; off by default, standard plan-then-execute. */
@@ -119,6 +121,7 @@ export const initialCreateTaskForm: CreateTaskForm = {
   llmProfileIDs: [],
   llmRotate: false,
   timeoutMin: "",
+  timeoutAction: "pause",
   heartbeatMin: "10",
   seedFirstIntent: false,
   coverageEnabled: true,

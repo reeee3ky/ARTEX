@@ -1679,3 +1679,5 @@ CREATE TABLE IF NOT EXISTS coverage_frontier (
     UNIQUE (task_id, surface, risk_area, actor)
 );
 CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_state ON coverage_frontier(task_id, state, risk_area, surface);
+-- Per-task timer expiration action (mirrors migration 0031 for pre-migration schema tests).
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS timeout_action TEXT NOT NULL DEFAULT 'timeout';

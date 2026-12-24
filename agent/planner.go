@@ -58,6 +58,12 @@ type Planner struct {
 	// dispatch it step-by-step over rounds instead of front-loading it in parallel.
 	todoMu sync.Mutex
 	todos  map[int64]*actool.TodoStore
+
+	// advisoryMu guards per-exploration deduplication and positive-progress
+	// signature tracking for non-restrictive planner advisories. Never coupled to
+	// the native planner_progress stall state machine.
+	advisoryMu sync.Mutex
+	advisories map[int64]*plannerAdvisoryMemo
 }
 
 func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *Planner {
@@ -630,8 +636,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	env := newDataEnvelope()
 	ovData := tsx.graphOverviewDataFor(ctx, true)
 	situational := plannerSituational(triggers, storeTriggerLookup(ts), ovData, env) +
-		renderDeadlockPivotFromOverview(ovData) +
-		renderAuditHypothesesFromOverview(ovData)
+		p.renderPlannerAdvisories(explorationID(ts), ovData, knownTaskHosts(as, taskID, goal, rootDesc), coverageOn(as, taskID))
 	// Task-level deadline / endgame mode (injected via ctx, see taskclock.go). On the
 	// endgame round, the task-timeout planner wrap-up prompt is spliced into this
 	// round's user input (along with situational) as [this round's operating

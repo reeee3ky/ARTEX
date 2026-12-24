@@ -231,6 +231,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
+	s.engine.SetAutoPauseHandler(func(t *Task) error {
+		_, err := s.applyTaskControlWithCause(t, "pause", agent.AbortPausedByUser)
+		return err
+	})
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
 			Mode:          s.sandboxMode,
@@ -907,6 +911,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/tasks/{id}/control", perm.Authenticated, s.control)
 	s.handle(mux, "POST /api/tasks/{id}/retarget", perm.Authenticated, s.retargetTaskHandler)
 	s.handle(mux, "POST /api/tasks/{id}/extend", perm.Authenticated, s.extendTaskHandler)
+	s.handle(mux, "PUT /api/tasks/{id}/timer", perm.Authenticated, s.setTaskTimerHandler)
 	s.handle(mux, "PUT /api/tasks/{id}/llm", perm.Authenticated, s.updateTaskLLMProfiles)
 	s.handle(mux, "GET /api/tasks/{id}/llm/resolution", perm.Authenticated, s.taskLLMResolutionHandler)
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/control", perm.Authenticated, s.controlIntent)
@@ -1921,6 +1926,7 @@ type createTaskReq struct {
 	SourceTaskIDs        []string `json:"source_task_ids,omitempty"` // direct, read-only inherited source tasks
 	CompanyIDs           []int64  `json:"company_ids,omitempty"`     // links the company scope and snapshots its current assets; does not copy assets or force intent generation
 	TimeoutSeconds       int      `json:"timeout_seconds"`
+	TimeoutAction        string   `json:"timeout_action,omitempty"`    // "timeout" (default) or "pause" (auto-pause when countdown expires)
 	LLMRotate            *bool    `json:"llm_rotate"`                  // distribute worker intents across the ordered profiles
 	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner heartbeat interval (seconds); 0/omitted = default 600 (10min); floor = default = 600, lower values are raised to 600
 	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`   // planner quiet-mode switch (#86); omitted = default on; false = edge rounds always plan
@@ -1968,6 +1974,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	if req.TimeoutSeconds < 0 {
 		req.TimeoutSeconds = 0
 	}
+	timeoutAction, err := db.NormalizeTaskTimeoutAction(req.TimeoutAction)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	if len(req.SourceTaskIDs) > db.MaxTaskSourceCount {
 		writeErr(w, 400, fmt.Sprintf("at most %d source tasks may be selected", db.MaxTaskSourceCount))
 		return
@@ -2005,7 +2016,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
-		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
+		TimeoutSeconds: req.TimeoutSeconds, TimeoutAction: timeoutAction, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
 		CoverageEnabled:     req.CoverageEnabled,
 		TaskMode:            req.TaskMode,
 		CoverageProfile:     req.CoverageProfile,
@@ -5045,7 +5056,7 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "cannot extend a terminal task")
 		return
 	}
-	if t.TimeoutSeconds <= 0 {
+	if t.lifecycleSnapshot().TimeoutSeconds <= 0 {
 		writeErr(w, 409, "task has no timeout configured (timeout_seconds=0); cannot extend an unbounded task")
 		return
 	}
@@ -5082,6 +5093,83 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 		"added_seconds":     req.Seconds,
 		"timeout_seconds":   newTimeout,
 		"deadline_at":       dlUnix,
+		"remaining_seconds": remS,
+	})
+}
+
+const maxTaskTimerSeconds = 7 * 24 * 3600 // 7 days
+
+func (s *Server) setTaskTimerHandler(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	t, ok := s.m.Task(id)
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	var req struct {
+		Seconds *int   `json:"seconds"`
+		Action  string `json:"action"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if req.Seconds == nil || *req.Seconds < 0 || *req.Seconds > maxTaskTimerSeconds {
+		writeErr(w, 400, fmt.Sprintf("seconds must be between 0 and %d", maxTaskTimerSeconds))
+		return
+	}
+	action := strings.TrimSpace(req.Action)
+	if action == "" {
+		action = defaultTimeoutAction(t.lifecycleSnapshot().TimeoutAction)
+	}
+	normAction, err := db.NormalizeTaskTimeoutAction(action)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	status := s.resolvedTaskStatus(t)
+	if isTerminalStatus(status) {
+		writeErr(w, 409, "cannot configure timer on a terminal task")
+		return
+	}
+	if s.engine != nil {
+		if !s.engine.beginTaskOperation(id) {
+			writeErr(w, 409, "task is being deleted")
+			return
+		}
+		defer s.engine.decInflight(id)
+	}
+	seconds := *req.Seconds
+	outSec, outAction, dlUnix, _, err := s.m.SetTaskTimer(id, seconds, normAction)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if s.engine != nil {
+		s.engine.ApplyTaskTimer(s.ctx, t, outSec, dlUnix)
+		var summary string
+		if outSec <= 0 {
+			summary = "已取消任务定时倒计时（恢复为不限时运行）"
+		} else {
+			modeLabel := map[string]string{
+				db.TaskTimeoutActionPause:   "到点自动暂停",
+				db.TaskTimeoutActionTimeout: "到点优雅收尾",
+			}[outAction]
+			summary = fmt.Sprintf("已设置任务定时倒计时：%d 秒（%s）", outSec, modeLabel)
+		}
+		s.engine.emitActivity(t, db.Activity{
+			Worker:  "system",
+			Kind:    "text",
+			Summary: summary,
+		})
+	}
+	snap := t.lifecycleSnapshot()
+	remS := computeRemainingSeconds(snap, s.resolvedTaskStatus(t))
+	writeJSON(w, 200, map[string]any{
+		"id":                id,
+		"timeout_seconds":   outSec,
+		"timeout_action":    outAction,
+		"deadline_unix":     activeDeadlineUnix(snap, s.resolvedTaskStatus(t)),
 		"remaining_seconds": remS,
 	})
 }

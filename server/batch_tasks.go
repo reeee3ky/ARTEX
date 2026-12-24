@@ -157,6 +157,11 @@ func (s *Server) createTasksBatch(w http.ResponseWriter, r *http.Request) {
 	if req.TimeoutSeconds < 0 {
 		req.TimeoutSeconds = 0
 	}
+	timeoutAction, err := db.NormalizeTaskTimeoutAction(req.TimeoutAction)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	if len(req.SourceTaskIDs) > db.MaxTaskSourceCount {
 		writeErr(w, 400, fmt.Sprintf("at most %d source tasks may be selected", db.MaxTaskSourceCount))
 		return
@@ -235,8 +240,9 @@ func (s *Server) createTasksBatch(w http.ResponseWriter, r *http.Request) {
 			CategoryID:          req.CategoryID,
 			SourceTaskIDs:       sourceIDs,
 			CompanyIDs:          companyIDs,
-			LLMProfileIDs:       req.LLMProfileIDs,
-			TimeoutSeconds:      req.TimeoutSeconds,
+			LLMProfileIDs:        req.LLMProfileIDs,
+			TimeoutSeconds:       req.TimeoutSeconds,
+			TimeoutAction:        timeoutAction,
 			PlanHeartbeatSeconds: req.PlanHeartbeatSeconds,
 			PlanQuietMode:       req.PlanQuietMode,
 			CoverageEnabled:     req.CoverageEnabled,

@@ -84,6 +84,29 @@ func (c *TargetCoordinator) RegisterRelay(taskID, local, target, owner string) (
 	return "registered", e
 }
 
+// ActiveRelayEndpoints returns registered local/target endpoints for taskID so
+// intent process reaping preserves active relays across intents.
+func (c *TargetCoordinator) ActiveRelayEndpoints(taskID string) []string {
+	if c == nil || strings.TrimSpace(taskID) == "" {
+		return nil
+	}
+	prefix := strings.TrimSpace(taskID) + "|"
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []string
+	for k, e := range c.relays {
+		if strings.HasPrefix(k, prefix) {
+			if e.Local != "" {
+				out = append(out, e.Local)
+			}
+			if e.Target != "" {
+				out = append(out, e.Target)
+			}
+		}
+	}
+	return out
+}
+
 func (c *TargetCoordinator) ClaimSpray(taskID, target, owner string, ttl time.Duration) SprayDecision {
 	now := time.Now()
 	host := normHost(target)

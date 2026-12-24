@@ -4,6 +4,7 @@
 export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 export type TaskMode = "goal" | "coverage";
+export type TaskTimeoutAction = "pause" | "timeout";
 export type CoverageProfile = "web_api" | "auth_access" | "recon_surface";
 
 export interface Task {
@@ -47,6 +48,10 @@ export interface Task {
   coverage_risk_classes?: string[]; // normalized risk classes tracked in coverage mode
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
+  timeout_seconds?: number;
+  timeout_action?: TaskTimeoutAction | string;
+  deadline_unix?: number;
+  remaining_seconds?: number;
 }
 
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.
